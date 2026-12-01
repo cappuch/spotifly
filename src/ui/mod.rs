@@ -276,7 +276,8 @@ impl Workspace {
         let art = cx.new(ArtCache::new);
         let focus = cx.focus_handle();
         focus.focus(window);
-        sync_component_theme(window, cx);
+        let desktop_blur = cfg!(target_os = "macos") || window.try_enable_background_blur();
+        sync_component_theme(window, cx, desktop_blur);
 
         let subs = vec![
             cx.observe(&art, |_, _, cx| cx.notify()),
@@ -290,8 +291,8 @@ impl Workspace {
                     this.begin_sign_in(cx);
                 }
             }),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                sync_component_theme(window, cx);
+            cx.observe_window_appearance(window, move |_, window, cx| {
+                sync_component_theme(window, cx, desktop_blur);
                 cx.notify();
             }),
         ];
@@ -939,10 +940,10 @@ enum Fetched {
 
 /// gpui-component's Root paints its own background; make it clear so the
 /// sidebar's vibrancy shows through.
-fn sync_component_theme(window: &mut Window, cx: &mut App) {
+fn sync_component_theme(window: &mut Window, cx: &mut App, desktop_blur: bool) {
     gpui_component::Theme::sync_system_appearance(Some(window), cx);
     let theme = gpui_component::Theme::global_mut(cx);
-    theme.background = if cfg!(target_os = "macos") { transparent_black() } else { Theme::of(window).sidebar };
+    theme.background = if desktop_blur { transparent_black() } else { Theme::of(window).sidebar };
     theme.font_family = ".SystemUIFont".into();
 }
 

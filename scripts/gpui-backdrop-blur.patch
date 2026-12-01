@@ -1,0 +1,1064 @@
+diff --git a/LOCAL_CHANGES.md b/LOCAL_CHANGES.md
+index 15b0af4..4cea6a3 100644
+--- a/LOCAL_CHANGES.md
++++ b/LOCAL_CHANGES.md
+@@ -1,8 +1,8 @@
+ # Changes from gpui 0.2.2 (Apache-2.0, Zed Industries)
+ 
+ - `Window::paint_backdrop_blur`: `scene.rs`, `window.rs`, `platform/mac/backdrop_blur.rs`,
+-  `metal_renderer.rs`, and the end of `shaders.metal`. Metal only; the Blade and Direct3D
+-  renderers skip it.
++  `metal_renderer.rs`, and the end of `shaders.metal`. Blade and Direct3D also
++  render the primitive with separable Gaussian shaders.
+ - The blurred window background uses the Sidebar material.
+ - Examples and tests removed.
+ - Memory: the path antialiasing texture is memoryless on Apple GPUs and allocated on first use;
+diff --git a/build.rs b/build.rs
+index 83aea8a..2d0506b 100644
+--- a/build.rs
++++ b/build.rs
+@@ -295,6 +295,7 @@ mod windows {
+             "underline",
+             "monochrome_sprite",
+             "polychrome_sprite",
++            "backdrop",
+         ];
+ 
+         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
+diff --git a/src/platform.rs b/src/platform.rs
+index 047a005..e0e249b 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -483,6 +483,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn is_hovered(&self) -> bool;
+     fn set_title(&mut self, title: &str);
+     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
++    fn try_enable_background_blur(&self) -> bool {
++        false
++    }
+     fn minimize(&self);
+     fn zoom(&self);
+     fn toggle_fullscreen(&self);
+diff --git a/src/platform/blade/blade_renderer.rs b/src/platform/blade/blade_renderer.rs
+index 02d8965..afd1f8b 100644
+--- a/src/platform/blade/blade_renderer.rs
++++ b/src/platform/blade/blade_renderer.rs
+@@ -3,8 +3,8 @@
+ 
+ use super::{BladeAtlas, BladeContext};
+ use crate::{
+-    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
+-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
++    BackdropParams, Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point,
++    PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+ };
+ use blade_graphics as gpu;
+ use blade_util::{BufferBelt, BufferBeltDescriptor};
+@@ -122,7 +122,78 @@ struct PathRasterizationVertex {
+     bounds: Bounds<ScaledPixels>,
+ }
+ 
++#[derive(blade_macros::ShaderData)]
++struct ShaderBackdropData {
++    backdrop: BackdropParams,
++    t_backdrop: gpu::TextureView,
++    t_backdrop_original: gpu::TextureView,
++    s_sprite: gpu::Sampler,
++}
++
++struct BackdropTextures {
++    scene: (gpu::Texture, gpu::TextureView),
++    original: (gpu::Texture, gpu::TextureView),
++    horizontal: (gpu::Texture, gpu::TextureView),
++}
++
++impl BackdropTextures {
++    fn new(gpu: &gpu::Context, format: gpu::TextureFormat, size: gpu::Extent) -> Self {
++        Self {
++            scene: create_intermediate_texture(
++                gpu,
++                "backdrop scene",
++                format,
++                size.width,
++                size.height,
++            ),
++            original: create_intermediate_texture(
++                gpu,
++                "backdrop snapshot",
++                format,
++                size.width,
++                size.height,
++            ),
++            horizontal: create_intermediate_texture(
++                gpu,
++                "backdrop horizontal",
++                format,
++                size.width.div_ceil(2),
++                size.height.div_ceil(2),
++            ),
++        }
++    }
++
++    fn destroy(self, gpu: &gpu::Context) {
++        for (texture, view) in [self.scene, self.original, self.horizontal] {
++            gpu.destroy_texture_view(view);
++            gpu.destroy_texture(texture);
++        }
++    }
++}
++
++fn draw_backdrop(
++    pass: &mut gpu::RenderCommandEncoder<'_>,
++    pipeline: &gpu::RenderPipeline,
++    params: BackdropParams,
++    source: gpu::TextureView,
++    original: gpu::TextureView,
++    sampler: gpu::Sampler,
++) {
++    let mut encoder = pass.with(pipeline);
++    encoder.bind(
++        0,
++        &ShaderBackdropData {
++            backdrop: params,
++            t_backdrop: source,
++            t_backdrop_original: original,
++            s_sprite: sampler,
++        },
++    );
++    encoder.draw(0, 4, 0, 1);
++}
++
+ struct BladePipelines {
++    backdrop: gpu::RenderPipeline,
+     quads: gpu::RenderPipeline,
+     shadows: gpu::RenderPipeline,
+     path_rasterization: gpu::RenderPipeline,
+@@ -144,6 +215,7 @@ impl BladePipelines {
+         let shader = gpu.create_shader(gpu::ShaderDesc {
+             source: include_str!("shaders.wgsl"),
+         });
++        shader.check_struct_size::<BackdropParams>();
+         shader.check_struct_size::<GlobalParams>();
+         shader.check_struct_size::<SurfaceParams>();
+         shader.check_struct_size::<Quad>();
+@@ -167,6 +239,23 @@ impl BladePipelines {
+         }];
+ 
+         Self {
++            backdrop: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
++                name: "backdrop",
++                data_layouts: &[&ShaderBackdropData::layout()],
++                vertex: shader.at("vs_backdrop"),
++                vertex_fetches: &[],
++                primitive: gpu::PrimitiveState {
++                    topology: gpu::PrimitiveTopology::TriangleStrip,
++                    ..Default::default()
++                },
++                depth_stencil: None,
++                fragment: Some(shader.at("fs_backdrop")),
++                color_targets: &[gpu::ColorTargetState {
++                    blend: None,
++                    ..color_targets[0].clone()
++                }],
++                multisample_state: gpu::MultisampleState::default(),
++            }),
+             quads: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                 name: "quads",
+                 data_layouts: &[&ShaderQuadsData::layout()],
+@@ -304,6 +393,7 @@ impl BladePipelines {
+     }
+ 
+     fn destroy(&mut self, gpu: &gpu::Context) {
++        gpu.destroy_render_pipeline(&mut self.backdrop);
+         gpu.destroy_render_pipeline(&mut self.quads);
+         gpu.destroy_render_pipeline(&mut self.shadows);
+         gpu.destroy_render_pipeline(&mut self.path_rasterization);
+@@ -341,6 +431,7 @@ pub struct BladeRenderer {
+     path_intermediate_msaa_texture: Option<gpu::Texture>,
+     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
+     rendering_parameters: RenderingParameters,
++    backdrop_textures: Option<BackdropTextures>,
+ }
+ 
+ impl BladeRenderer {
+@@ -386,8 +477,9 @@ impl BladeRenderer {
+         });
+ 
+         let (path_intermediate_texture, path_intermediate_texture_view) =
+-            create_path_intermediate_texture(
++            create_intermediate_texture(
+                 &context.gpu,
++                "path intermediate",
+                 surface.info().format,
+                 config.size.width,
+                 config.size.height,
+@@ -427,6 +519,7 @@ impl BladeRenderer {
+             path_intermediate_msaa_texture,
+             path_intermediate_msaa_texture_view,
+             rendering_parameters,
++            backdrop_textures: None,
+         })
+     }
+ 
+@@ -476,6 +569,9 @@ impl BladeRenderer {
+ 
+         if always_resize || gpu_size != self.surface_config.size {
+             self.wait_for_gpu();
++            if let Some(textures) = self.backdrop_textures.take() {
++                textures.destroy(&self.gpu);
++            }
+             self.surface_config.size = gpu_size;
+             self.gpu
+                 .reconfigure_surface(&mut self.surface, self.surface_config);
+@@ -489,8 +585,9 @@ impl BladeRenderer {
+                 self.gpu.destroy_texture_view(msaa_view);
+             }
+             let (path_intermediate_texture, path_intermediate_texture_view) =
+-                create_path_intermediate_texture(
++                create_intermediate_texture(
+                     &self.gpu,
++                    "path intermediate",
+                     self.surface.info().format,
+                     gpu_size.width,
+                     gpu_size.height,
+@@ -511,9 +608,17 @@ impl BladeRenderer {
+         }
+     }
+ 
++    #[cfg(all(feature = "wayland", any(target_os = "linux", target_os = "freebsd")))]
++    pub fn supports_transparency(&self) -> bool {
++        self.surface.info().alpha != gpu::AlphaMode::Ignored
++    }
++
+     pub fn update_transparency(&mut self, transparent: bool) {
+         if transparent != self.surface_config.transparent {
+             self.wait_for_gpu();
++            if let Some(textures) = self.backdrop_textures.take() {
++                textures.destroy(&self.gpu);
++            }
+             self.surface_config.transparent = transparent;
+             self.gpu
+                 .reconfigure_surface(&mut self.surface, self.surface_config);
+@@ -623,6 +728,9 @@ impl BladeRenderer {
+ 
+     pub fn destroy(&mut self) {
+         self.wait_for_gpu();
++        if let Some(textures) = self.backdrop_textures.take() {
++            textures.destroy(&self.gpu);
++        }
+         self.atlas.destroy();
+         self.gpu.destroy_sampler(self.atlas_sampler);
+         self.instance_belt.destroy(&self.gpu);
+@@ -662,11 +770,28 @@ impl BladeRenderer {
+             pad: 0,
+         };
+ 
++        // Swapchain images only need render-target usage. Use a sampleable scene
++        // texture on frames that actually contain blur primitives.
++        let size = self.surface_config.size;
++        let backdrop = if scene.backdrop_blurs.is_empty() {
++            None
++        } else {
++            let textures = self.backdrop_textures.get_or_insert_with(|| {
++                let textures = BackdropTextures::new(&self.gpu, self.surface.info().format, size);
++                for texture in [textures.scene.0, textures.original.0, textures.horizontal.0] {
++                    self.command_encoder.init_texture(texture);
++                }
++                textures
++            });
++            Some((textures.scene, textures.original, textures.horizontal))
++        };
++        let scene_view = backdrop.map_or(frame.texture_view(), |(scene, _, _)| scene.1);
++
+         let mut pass = self.command_encoder.render(
+             "main",
+             gpu::RenderTargetSet {
+                 colors: &[gpu::RenderTarget {
+-                    view: frame.texture_view(),
++                    view: scene_view,
+                     init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                     finish_op: gpu::FinishOp::Store,
+                 }],
+@@ -716,7 +841,7 @@ impl BladeRenderer {
+                         "main",
+                         gpu::RenderTargetSet {
+                             colors: &[gpu::RenderTarget {
+-                                view: frame.texture_view(),
++                                view: scene_view,
+                                 init_op: gpu::InitOp::Load,
+                                 finish_op: gpu::FinishOp::Store,
+                             }],
+@@ -813,8 +938,80 @@ impl BladeRenderer {
+                     );
+                     encoder.draw(0, 4, 0, sprites.len() as u32);
+                 }
+-                // Backdrop blur is only implemented for Metal.
+-                PrimitiveBatch::BackdropBlurs(_) => {}
++                PrimitiveBatch::BackdropBlurs(blurs) => {
++                    let (scene, original, horizontal) = backdrop.unwrap();
++                    for blur in blurs {
++                        let Some(params) = BackdropParams::new(blur, size.width, size.height)
++                        else {
++                            continue;
++                        };
++                        let ([left, top], [right, bottom]) = params.snapshot_region();
++                        if right == left || bottom == top {
++                            continue;
++                        }
++                        drop(pass);
++                        let origin = [left, top, 0];
++                        self.command_encoder
++                            .transfer("backdrop snapshot")
++                            .copy_texture_to_texture(
++                                gpu::TexturePiece {
++                                    origin,
++                                    ..scene.0.into()
++                                },
++                                gpu::TexturePiece {
++                                    origin,
++                                    ..original.0.into()
++                                },
++                                gpu::Extent {
++                                    width: right - left,
++                                    height: bottom - top,
++                                    depth: 1,
++                                },
++                            );
++                        let mut horizontal_pass = self.command_encoder.render(
++                            "backdrop horizontal",
++                            gpu::RenderTargetSet {
++                                colors: &[gpu::RenderTarget {
++                                    view: horizontal.1,
++                                    init_op: gpu::InitOp::Clear(
++                                        gpu::TextureColor::TransparentBlack,
++                                    ),
++                                    finish_op: gpu::FinishOp::Store,
++                                }],
++                                depth_stencil: None,
++                            },
++                        );
++                        draw_backdrop(
++                            &mut horizontal_pass,
++                            &self.pipelines.backdrop,
++                            params.horizontal(),
++                            original.1,
++                            original.1,
++                            self.atlas_sampler,
++                        );
++                        drop(horizontal_pass);
++
++                        pass = self.command_encoder.render(
++                            "main",
++                            gpu::RenderTargetSet {
++                                colors: &[gpu::RenderTarget {
++                                    view: scene_view,
++                                    init_op: gpu::InitOp::Load,
++                                    finish_op: gpu::FinishOp::Store,
++                                }],
++                                depth_stencil: None,
++                            },
++                        );
++                        draw_backdrop(
++                            &mut pass,
++                            &self.pipelines.backdrop,
++                            params,
++                            horizontal.1,
++                            original.1,
++                            self.atlas_sampler,
++                        );
++                    }
++                }
+                 PrimitiveBatch::Surfaces(surfaces) => {
+                     let mut _encoder = pass.with(&self.pipelines.surfaces);
+ 
+@@ -908,6 +1105,27 @@ impl BladeRenderer {
+         }
+         drop(pass);
+ 
++        if backdrop.is_some() {
++            let mut present_pass = self.command_encoder.render(
++                "present blurred scene",
++                gpu::RenderTargetSet {
++                    colors: &[gpu::RenderTarget {
++                        view: frame.texture_view(),
++                        init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
++                        finish_op: gpu::FinishOp::Store,
++                    }],
++                    depth_stencil: None,
++                },
++            );
++            draw_backdrop(
++                &mut present_pass,
++                &self.pipelines.backdrop,
++                BackdropParams::default(),
++                scene_view,
++                scene_view,
++                self.atlas_sampler,
++            );
++        }
+         self.command_encoder.present(frame);
+         let sync_point = self.gpu.submit(&mut self.command_encoder);
+ 
+@@ -920,14 +1138,15 @@ impl BladeRenderer {
+     }
+ }
+ 
+-fn create_path_intermediate_texture(
++fn create_intermediate_texture(
+     gpu: &gpu::Context,
++    name: &str,
+     format: gpu::TextureFormat,
+     width: u32,
+     height: u32,
+ ) -> (gpu::Texture, gpu::TextureView) {
+     let texture = gpu.create_texture(gpu::TextureDesc {
+-        name: "path intermediate",
++        name,
+         format,
+         size: gpu::Extent {
+             width,
+@@ -944,7 +1163,7 @@ fn create_path_intermediate_texture(
+     let texture_view = gpu.create_texture_view(
+         texture,
+         gpu::TextureViewDesc {
+-            name: "path intermediate view",
++            name,
+             format,
+             dimension: gpu::ViewDimension::D2,
+             subresources: &Default::default(),
+diff --git a/src/platform/blade/shaders.wgsl b/src/platform/blade/shaders.wgsl
+index 1de8ad4..c8a8e4e 100644
+--- a/src/platform/blade/shaders.wgsl
++++ b/src/platform/blade/shaders.wgsl
+@@ -1294,3 +1294,76 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
+ 
+     return ycbcr_to_RGB * y_cb_cr;
+ }
++
++struct BackdropParams {
++    bounds: vec4<f32>,
++    clip: vec4<f32>,
++    radii: vec4<f32>,
++    viewport: vec4<f32>,
++    mode: vec4<u32>,
++}
++
++var<uniform> backdrop: BackdropParams;
++var t_backdrop: texture_2d<f32>;
++var t_backdrop_original: texture_2d<f32>;
++
++struct BackdropVertex {
++    @builtin(position) position: vec4<f32>,
++    @location(0) uv: vec2<f32>,
++}
++
++@vertex
++fn vs_backdrop(@builtin(vertex_index) id: u32) -> BackdropVertex {
++    var uv = vec2<f32>(f32(id & 1u), f32(id >> 1u));
++    if backdrop.mode.x != 0u {
++        uv = (backdrop.bounds.xy + uv * backdrop.bounds.zw) / backdrop.viewport.xy;
++    }
++    return BackdropVertex(vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0), uv);
++}
++
++@fragment
++fn fs_backdrop(input: BackdropVertex) -> @location(0) vec4<f32> {
++    let uv = input.uv;
++    if backdrop.mode.x == 0u {
++        return textureSampleLevel(t_backdrop, s_sprite, uv, 0.0);
++    }
++
++    let vertical = backdrop.mode.x == 2u;
++    var coverage = 1.0;
++    if vertical {
++        let p = uv * backdrop.viewport.xy;
++        if any(p < backdrop.clip.xy) || any(p > backdrop.clip.xy + backdrop.clip.zw) {
++            discard;
++        }
++        let half_size = backdrop.bounds.zw * 0.5;
++        let c = p - (backdrop.bounds.xy + half_size);
++        let top = select(backdrop.radii.x, backdrop.radii.y, c.x >= 0.0);
++        let bottom = select(backdrop.radii.w, backdrop.radii.z, c.x >= 0.0);
++        let radius = min(select(top, bottom, c.y >= 0.0), min(half_size.x, half_size.y));
++        let q = abs(c) - half_size + radius;
++        let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
++        coverage = clamp(0.5 - distance, 0.0, 1.0) * backdrop.viewport.w;
++        if coverage <= 0.0 {
++            discard;
++        }
++    }
++
++    // Sample a Gaussian out to three sigma in each direction.
++    let axis = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vertical);
++    let step_uv = axis / backdrop.viewport.xy * (backdrop.viewport.z * 0.375);
++    var sum = textureSampleLevel(t_backdrop, s_sprite, uv, 0.0);
++    var weight_sum = 1.0;
++    for (var i = 1; i <= 8; i++) {
++        let offset = f32(i) * step_uv;
++        let d = f32(i) * 0.375;
++        let weight = exp(-0.5 * d * d);
++        sum += weight * (textureSampleLevel(t_backdrop, s_sprite, uv + offset, 0.0)
++                       + textureSampleLevel(t_backdrop, s_sprite, uv - offset, 0.0));
++        weight_sum += weight;
++    }
++    let blurred = sum / weight_sum;
++    if vertical {
++        return mix(textureSampleLevel(t_backdrop_original, s_sprite, uv, 0.0), blurred, coverage);
++    }
++    return blurred;
++}
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index aa3b714..91907cc 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -952,6 +952,19 @@ impl PlatformWindow for WaylandWindow {
+         update_window(state);
+     }
+ 
++    fn try_enable_background_blur(&self) -> bool {
++        if self.borrow().globals.blur_manager.is_none() {
++            return false;
++        }
++        self.set_background_appearance(WindowBackgroundAppearance::Blurred);
++        if self.borrow().renderer.supports_transparency() {
++            true
++        } else {
++            self.set_background_appearance(WindowBackgroundAppearance::Opaque);
++            false
++        }
++    }
++
+     fn minimize(&self) {
+         self.borrow().toplevel.set_minimized();
+     }
+diff --git a/src/platform/windows/directx_renderer.rs b/src/platform/windows/directx_renderer.rs
+index a793712..ce997c1 100644
+--- a/src/platform/windows/directx_renderer.rs
++++ b/src/platform/windows/directx_renderer.rs
+@@ -69,13 +69,75 @@ struct DirectXResources {
+     path_intermediate_msaa_texture: ID3D11Texture2D,
+     path_intermediate_msaa_view: [Option<ID3D11RenderTargetView>; 1],
+ 
++    backdrop: Option<BackdropTextures>,
++
+     // Cached window size and viewport
+     width: u32,
+     height: u32,
+     viewport: [D3D11_VIEWPORT; 1],
+ }
+ 
++struct BackdropTextures {
++    original: ID3D11Texture2D,
++    original_srv: Option<ID3D11ShaderResourceView>,
++    horizontal_srv: Option<ID3D11ShaderResourceView>,
++    horizontal_view: [Option<ID3D11RenderTargetView>; 1],
++}
++
++impl BackdropTextures {
++    fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
++        let (original, [original_srv]) = create_path_intermediate_texture(device, width, height)?;
++        let (horizontal, [horizontal_srv]) =
++            create_path_intermediate_texture(device, width.div_ceil(2), height.div_ceil(2))?;
++        let mut view = None;
++        unsafe { device.CreateRenderTargetView(&horizontal, None, Some(&mut view))? };
++        Ok(Self {
++            original,
++            original_srv,
++            horizontal_srv,
++            horizontal_view: [view],
++        })
++    }
++}
++
++struct BackdropPipeline {
++    vertex: ID3D11VertexShader,
++    fragment: ID3D11PixelShader,
++    params: ID3D11Buffer,
++    sampler: [Option<ID3D11SamplerState>; 1],
++}
++
++impl BackdropPipeline {
++    fn new(device: &ID3D11Device) -> Result<Self> {
++        let vertex = RawShaderBytes::new(ShaderModule::Backdrop, ShaderTarget::Vertex)?;
++        let fragment = RawShaderBytes::new(ShaderModule::Backdrop, ShaderTarget::Fragment)?;
++        let mut sampler = None;
++        unsafe {
++            device.CreateSamplerState(
++                &D3D11_SAMPLER_DESC {
++                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
++                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
++                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
++                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
++                    MaxAnisotropy: 1,
++                    ComparisonFunc: D3D11_COMPARISON_ALWAYS,
++                    MaxLOD: D3D11_FLOAT32_MAX,
++                    ..Default::default()
++                },
++                Some(&mut sampler),
++            )?;
++        }
++        Ok(Self {
++            vertex: create_vertex_shader(device, vertex.as_bytes())?,
++            fragment: create_fragment_shader(device, fragment.as_bytes())?,
++            params: create_constant_buffer::<BackdropParams>(device)?,
++            sampler: [sampler],
++        })
++    }
++}
++
+ struct DirectXRenderPipelines {
++    backdrop: BackdropPipeline,
+     shadow_pipeline: PipelineState<Shadow>,
+     quad_pipeline: PipelineState<Quad>,
+     path_rasterization_pipeline: PipelineState<PathRasterizationSprite>,
+@@ -167,6 +229,10 @@ impl DirectXRenderer {
+         })
+     }
+ 
++    pub(crate) fn uses_direct_composition(&self) -> bool {
++        self.direct_composition.is_some()
++    }
++
+     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+         self.atlas.clone()
+     }
+@@ -302,8 +368,7 @@ impl DirectXRenderer {
+                     texture_id,
+                     sprites,
+                 } => self.draw_polychrome_sprites(texture_id, sprites),
+-                // Backdrop blur is only implemented for Metal.
+-                PrimitiveBatch::BackdropBlurs(_) => Ok(()),
++                PrimitiveBatch::BackdropBlurs(blurs) => self.draw_backdrop(blurs),
+                 PrimitiveBatch::Surfaces(surfaces) => self.draw_surfaces(surfaces),
+             }.context(format!("scene too large: {} paths, {} shadows, {} quads, {} underlines, {} mono, {} poly, {} surfaces",
+                     scene.paths.len(),
+@@ -359,6 +424,78 @@ impl DirectXRenderer {
+         Ok(())
+     }
+ 
++    fn draw_backdrop(&mut self, blurs: &[BackdropBlur]) -> Result<()> {
++        let context = &self.devices.device_context;
++        let width = self.resources.width;
++        let height = self.resources.height;
++        if self.resources.backdrop.is_none() {
++            self.resources.backdrop =
++                Some(BackdropTextures::new(&self.devices.device, width, height)?);
++        }
++        let textures = self.resources.backdrop.as_ref().unwrap();
++        let pipeline = &self.pipelines.backdrop;
++
++        unsafe {
++            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++            context.VSSetShader(&pipeline.vertex, None);
++            context.PSSetShader(&pipeline.fragment, None);
++            context.VSSetConstantBuffers(1, Some(&[Some(pipeline.params.clone())]));
++            context.PSSetConstantBuffers(1, Some(&[Some(pipeline.params.clone())]));
++            context.PSSetSamplers(0, Some(&pipeline.sampler));
++            // The shader composites against a snapshot and writes the result directly.
++            context.OMSetBlendState(None::<&ID3D11BlendState>, None, u32::MAX);
++        }
++        for blur in blurs {
++            let Some(params) = BackdropParams::new(blur, width, height) else {
++                continue;
++            };
++            let ([left, top], [right, bottom]) = params.snapshot_region();
++            if right == left || bottom == top {
++                continue;
++            }
++            update_buffer(context, &pipeline.params, &[params.horizontal()])?;
++            unsafe {
++                context.OMSetRenderTargets(None, None);
++                context.CopySubresourceRegion(
++                    &textures.original,
++                    0,
++                    left,
++                    top,
++                    0,
++                    &*self.resources.render_target,
++                    0,
++                    Some(&D3D11_BOX {
++                        left,
++                        top,
++                        front: 0,
++                        right,
++                        bottom,
++                        back: 1,
++                    }),
++                );
++                context.OMSetRenderTargets(Some(&textures.horizontal_view), None);
++                set_viewport(context, width.div_ceil(2) as f32, height.div_ceil(2) as f32);
++                context.PSSetShaderResources(0, Some(std::slice::from_ref(&textures.original_srv)));
++                context.Draw(4, 0);
++                context.PSSetShaderResources(0, Some(&[None]));
++                context.OMSetRenderTargets(Some(&self.resources.render_target_view), None);
++                context.RSSetViewports(Some(&self.resources.viewport));
++            }
++
++            update_buffer(context, &pipeline.params, &[params])?;
++            unsafe {
++                context
++                    .PSSetShaderResources(0, Some(std::slice::from_ref(&textures.horizontal_srv)));
++                context.PSSetShaderResources(2, Some(std::slice::from_ref(&textures.original_srv)));
++                context.Draw(4, 0);
++                // Release the SRV bindings before either texture is written again.
++                context.PSSetShaderResources(0, Some(&[None]));
++                context.PSSetShaderResources(2, Some(&[None]));
++            }
++        }
++        Ok(())
++    }
++
+     fn draw_shadows(&mut self, shadows: &[Shadow]) -> Result<()> {
+         if shadows.is_empty() {
+             return Ok(());
+@@ -692,6 +829,7 @@ impl DirectXResources {
+             path_intermediate_msaa_texture,
+             path_intermediate_msaa_view,
+             path_intermediate_srv,
++            backdrop: None,
+             viewport,
+             width,
+             height,
+@@ -721,6 +859,7 @@ impl DirectXResources {
+         self.path_intermediate_msaa_view = path_intermediate_msaa_view;
+         self.path_intermediate_srv = path_intermediate_srv;
+         self.viewport = viewport;
++        self.backdrop = None;
+         Ok(())
+     }
+ }
+@@ -778,6 +917,7 @@ impl DirectXRenderPipelines {
+         )?;
+ 
+         Ok(Self {
++            backdrop: BackdropPipeline::new(device)?,
+             shadow_pipeline,
+             quad_pipeline,
+             path_rasterization_pipeline,
+@@ -814,18 +954,7 @@ impl DirectComposition {
+ 
+ impl DirectXGlobalElements {
+     pub fn new(device: &ID3D11Device) -> Result<Self> {
+-        let global_params_buffer = unsafe {
+-            let desc = D3D11_BUFFER_DESC {
+-                ByteWidth: std::mem::size_of::<GlobalParams>() as u32,
+-                Usage: D3D11_USAGE_DYNAMIC,
+-                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+-                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+-                ..Default::default()
+-            };
+-            let mut buffer = None;
+-            device.CreateBuffer(&desc, None, Some(&mut buffer))?;
+-            [buffer]
+-        };
++        let global_params_buffer = [Some(create_constant_buffer::<GlobalParams>(device)?)];
+ 
+         let sampler = unsafe {
+             let desc = D3D11_SAMPLER_DESC {
+@@ -1312,6 +1441,19 @@ fn create_fragment_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11P
+ }
+ 
+ #[inline]
++fn create_constant_buffer<T>(device: &ID3D11Device) -> Result<ID3D11Buffer> {
++    let desc = D3D11_BUFFER_DESC {
++        ByteWidth: std::mem::size_of::<T>() as u32,
++        Usage: D3D11_USAGE_DYNAMIC,
++        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
++        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
++        ..Default::default()
++    };
++    let mut buffer = None;
++    unsafe { device.CreateBuffer(&desc, None, Some(&mut buffer))? };
++    Ok(buffer.unwrap())
++}
++
+ fn create_buffer(
+     device: &ID3D11Device,
+     element_size: usize,
+@@ -1412,6 +1554,7 @@ pub(crate) mod shader_resources {
+         MonochromeSprite,
+         PolychromeSprite,
+         EmojiRasterization,
++        Backdrop,
+     }
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -1481,6 +1624,10 @@ pub(crate) mod shader_resources {
+                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
+                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                 },
++                ShaderModule::Backdrop => match target {
++                    ShaderTarget::Vertex => BACKDROP_VERTEX_BYTES,
++                    ShaderTarget::Fragment => BACKDROP_FRAGMENT_BYTES,
++                },
+                 ShaderModule::EmojiRasterization => match target {
+                     ShaderTarget::Vertex => EMOJI_RASTERIZATION_VERTEX_BYTES,
+                     ShaderTarget::Fragment => EMOJI_RASTERIZATION_FRAGMENT_BYTES,
+@@ -1571,6 +1718,7 @@ pub(crate) mod shader_resources {
+                 ShaderModule::MonochromeSprite => "monochrome_sprite",
+                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                 ShaderModule::EmojiRasterization => "emoji_rasterization",
++                ShaderModule::Backdrop => "backdrop",
+             }
+         }
+     }
+diff --git a/src/platform/windows/shaders.hlsl b/src/platform/windows/shaders.hlsl
+index d6168ee..2fa4146 100644
+--- a/src/platform/windows/shaders.hlsl
++++ b/src/platform/windows/shaders.hlsl
+@@ -1180,3 +1180,68 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
+     color.a *= sprite.opacity * saturate(0.5 - distance);
+     return color;
+ }
++
++cbuffer BackdropParams : register(b1) {
++    float4 backdrop_bounds;
++    float4 backdrop_clip;
++    float4 backdrop_radii;
++    float4 backdrop_viewport;
++    uint4 backdrop_mode;
++};
++
++Texture2D<float4> t_backdrop_original : register(t2);
++
++struct BackdropVertex {
++    float4 position : SV_Position;
++    float2 uv : TEXCOORD0;
++};
++
++BackdropVertex backdrop_vertex(uint id : SV_VertexID) {
++    float2 uv = float2(id & 1, id >> 1);
++    uv = (backdrop_bounds.xy + uv * backdrop_bounds.zw) / backdrop_viewport.xy;
++    BackdropVertex output;
++    output.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
++    output.uv = uv;
++    return output;
++}
++
++float4 backdrop_fragment(BackdropVertex input) : SV_Target {
++    float2 uv = input.uv;
++    bool vertical = backdrop_mode.x == 2;
++    float coverage = 1;
++    if (vertical) {
++        float2 p = uv * backdrop_viewport.xy;
++        if (any(p < backdrop_clip.xy) || any(p > backdrop_clip.xy + backdrop_clip.zw)) {
++            discard;
++        }
++        float2 half_size = backdrop_bounds.zw * 0.5;
++        float2 c = p - (backdrop_bounds.xy + half_size);
++        float top = c.x < 0 ? backdrop_radii.x : backdrop_radii.y;
++        float bottom = c.x < 0 ? backdrop_radii.w : backdrop_radii.z;
++        float radius = min(c.y < 0 ? top : bottom, min(half_size.x, half_size.y));
++        float2 q = abs(c) - half_size + radius;
++        float distance = length(max(q, 0)) + min(max(q.x, q.y), 0) - radius;
++        coverage = saturate(0.5 - distance) * backdrop_viewport.w;
++        if (coverage <= 0) {
++            discard;
++        }
++    }
++
++    // Sample a Gaussian out to three sigma in each direction.
++    float2 axis = vertical ? float2(0, 1) : float2(1, 0);
++    float2 step_uv = axis / backdrop_viewport.xy * (backdrop_viewport.z * 0.375);
++    float4 sum = t_sprite.SampleLevel(s_sprite, uv, 0);
++    float weight_sum = 1;
++    [unroll]
++    for (int i = 1; i <= 8; ++i) {
++        float2 offset = i * step_uv;
++        float d = i * 0.375;
++        float weight = exp(-0.5 * d * d);
++        sum += weight * (t_sprite.SampleLevel(s_sprite, uv + offset, 0)
++                       + t_sprite.SampleLevel(s_sprite, uv - offset, 0));
++        weight_sum += weight;
++    }
++    float4 blurred = sum / weight_sum;
++    return vertical ? lerp(t_backdrop_original.SampleLevel(s_sprite, uv, 0), blurred, coverage)
++                    : blurred;
++}
+diff --git a/src/platform/windows/window.rs b/src/platform/windows/window.rs
+index e765fa1..cea90f9 100644
+--- a/src/platform/windows/window.rs
++++ b/src/platform/windows/window.rs
+@@ -775,6 +775,11 @@ impl PlatformWindow for WindowsWindow {
+         }
+     }
+ 
++    fn try_enable_background_blur(&self) -> bool {
++        let uses_direct_composition = self.0.state.borrow().renderer.uses_direct_composition();
++        uses_direct_composition && set_window_composition_attribute(self.0.hwnd, Some((0, 0, 0, 0)), 4)
++    }
++
+     fn minimize(&self) {
+         unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
+     }
+@@ -1316,11 +1321,11 @@ fn retrieve_window_placement(
+     Ok(placement)
+ }
+ 
+-fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32) {
++fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32) -> bool {
+     let mut version = unsafe { std::mem::zeroed() };
+     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
+     if !status.is_ok() || version.dwBuildNumber < 17763 {
+-        return;
++        return false;
+     }
+ 
+     unsafe {
+@@ -1332,8 +1337,11 @@ fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32
+             .log_err()
+         {
+             let func_name = PCSTR::from_raw(c"SetWindowCompositionAttribute".as_ptr() as *const u8);
++            let Some(proc) = GetProcAddress(user32, func_name) else {
++                return false;
++            };
+             let set_window_composition_attribute: SetWindowCompositionAttributeType =
+-                std::mem::transmute(GetProcAddress(user32, func_name));
++                std::mem::transmute(proc);
+             let mut color = color.unwrap_or_default();
+             let is_acrylic = state == 4;
+             if is_acrylic && color.3 == 0 {
+@@ -1353,9 +1361,10 @@ fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32
+                 pv_data: &accent as *const _ as *mut _,
+                 cb_data: std::mem::size_of::<AccentPolicy>(),
+             };
+-            let _ = set_window_composition_attribute(hwnd, &mut data as *mut _ as _);
++            return set_window_composition_attribute(hwnd, &mut data).as_bool();
+         }
+     }
++    false
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/scene.rs b/src/scene.rs
+index 5b0ead8..e3a1f0a 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -484,7 +484,7 @@ pub(crate) enum PrimitiveBatch<'a> {
+     BackdropBlurs(&'a [BackdropBlur]),
+ }
+ 
+-/// Blurs whatever has been drawn beneath it. (Local addition; Metal only.)
++/// Blurs whatever has been drawn beneath it. (Local addition.)
+ #[derive(Debug, Clone)]
+ pub(crate) struct BackdropBlur {
+     pub order: DrawOrder,
+@@ -884,3 +884,102 @@ impl PathVertex<Pixels> {
+         }
+     }
+ }
++
++/// Matching uniform layout for the Blade and Direct3D backdrop passes.
++#[cfg(any(
++    windows,
++    target_os = "linux",
++    target_os = "freebsd",
++    feature = "macos-blade"
++))]
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++#[cfg_attr(
++    any(target_os = "linux", target_os = "freebsd", feature = "macos-blade"),
++    derive(bytemuck::Pod, bytemuck::Zeroable)
++)]
++pub(crate) struct BackdropParams {
++    bounds: [f32; 4],
++    clip: [f32; 4],
++    radii: [f32; 4],
++    // Full-resolution dimensions, Gaussian sigma in pixels, and opacity.
++    viewport: [f32; 4],
++    // 0 = present, 1 = horizontal, 2 = vertical and composite.
++    mode: [u32; 4],
++}
++
++#[cfg(any(
++    windows,
++    target_os = "linux",
++    target_os = "freebsd",
++    feature = "macos-blade"
++))]
++impl BackdropParams {
++    pub fn new(blur: &BackdropBlur, width: u32, height: u32) -> Option<Self> {
++        let rect =
++            |b: Bounds<ScaledPixels>| [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0];
++        let visible = blur.bounds.intersect(&blur.content_mask.bounds);
++        if visible.size.width.0 <= 0.0 || visible.size.height.0 <= 0.0 {
++            return None;
++        }
++        Some(Self {
++            bounds: rect(blur.bounds),
++            clip: rect(blur.content_mask.bounds),
++            radii: [
++                blur.corner_radii.top_left.0,
++                blur.corner_radii.top_right.0,
++                blur.corner_radii.bottom_right.0,
++                blur.corner_radii.bottom_left.0,
++            ],
++            viewport: [
++                width as f32,
++                height as f32,
++                (blur.radius.0 * 0.5).clamp(0.5, 80.0),
++                blur.opacity * (blur.radius.0 / 4.0).min(1.0),
++            ],
++            mode: [2, 0, 0, 0],
++        })
++    }
++
++    pub fn horizontal(mut self) -> Self {
++        // The vertical pass reaches three sigma above and below the visible
++        // area. Reserve another two half-resolution texels for filtering.
++        let ([left, top], [right, bottom]) = self.region(4.0, self.viewport[2] * 3.0 + 4.0);
++        self.bounds = [
++            left as f32,
++            top as f32,
++            (right - left) as f32,
++            (bottom - top) as f32,
++        ];
++        self.mode[0] = 1;
++        self
++    }
++
++    pub fn snapshot_region(&self) -> ([u32; 2], [u32; 2]) {
++        let margin = self.viewport[2] * 3.0 + 6.0;
++        self.region(margin, margin)
++    }
++
++    fn region(&self, margin_x: f32, margin_y: f32) -> ([u32; 2], [u32; 2]) {
++        let [x, y, width, height] = self.bounds;
++        let [clip_x, clip_y, clip_width, clip_height] = self.clip;
++        (
++            [
++                (x.max(clip_x) - margin_x)
++                    .floor()
++                    .clamp(0.0, self.viewport[0]) as u32,
++                (y.max(clip_y) - margin_y)
++                    .floor()
++                    .clamp(0.0, self.viewport[1]) as u32,
++            ],
++            [
++                ((x + width).min(clip_x + clip_width) + margin_x)
++                    .ceil()
++                    .clamp(0.0, self.viewport[0]) as u32,
++                ((y + height).min(clip_y + clip_height) + margin_y)
++                    .ceil()
++                    .clamp(0.0, self.viewport[1]) as u32,
++            ],
++        )
++    }
++}
+diff --git a/src/window.rs b/src/window.rs
+index 5aa4ebc..59b7487 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1791,6 +1791,11 @@ impl Window {
+             .set_background_appearance(background_appearance);
+     }
+ 
++    /// Enables native blur behind transparent parts of the window if supported.
++    pub fn try_enable_background_blur(&self) -> bool {
++        self.platform_window.try_enable_background_blur()
++    }
++
+     /// Mark the window as dirty at the platform level.
+     pub fn set_window_edited(&mut self, edited: bool) {
+         self.platform_window.set_edited(edited);

@@ -19,7 +19,7 @@ pub const SOLOIST: &str = if cfg!(windows) { "soloist.exe" } else { "soloist" };
 /// What to call this machine.
 pub const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else { "This Computer" };
 /// Whether the renderer can blur what's behind an element.
-pub const BLUR: bool = cfg!(target_os = "macos");
+pub const BLUR: bool = cfg!(any(target_os = "macos", target_os = "linux", target_os = "windows"));
 
 /// Full paths on macOS and Windows, so PATH can't substitute another program.
 fn tool(name: &str) -> Command {

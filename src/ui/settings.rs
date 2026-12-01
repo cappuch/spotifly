@@ -316,8 +316,10 @@ impl Workspace {
     fn visuals_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let s = self.settings.clone();
-        let tint = self.now_tint(cx);
-        let preview = visualizer(s.visual, self.spectrum.clone(), tint, self.clock(), s.blur);
+        let art = self.player.as_ref()
+            .and_then(|player| player.read(cx).state.track.as_ref()?.art.clone());
+        let tint = self.tint(art.as_ref(), cx).map_or(t.accent, |art| art.tint);
+        let preview = visualizer(s.visual, self.spectrum.clone(), tint, self.started.elapsed().as_secs_f32(), s.blur);
         div()
             .child(heading("Visualizers"))
             .children(self.tap_notice(cx))

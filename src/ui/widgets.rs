@@ -94,7 +94,7 @@ impl Workspace {
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.drag = Some((key, kind, 0.));
-                    this.drag_to(ev.position.x, cx);
+                    this.drag_to(ev.position, cx);
                 }),
             )
             .child(

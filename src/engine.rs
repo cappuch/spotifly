@@ -12,6 +12,7 @@ use std::{
     fs,
     io::{Read as _, Write as _},
     net::TcpStream,
+    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Child, Command as Process, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -55,13 +56,15 @@ struct Running {
 }
 
 impl Running {
-    fn new(player: Child) -> Self {
-        let watchdog = Process::new("/bin/sh")
-            .args(["-c", "read _; kill \"$1\"", "sh", &player.id().to_string()])
+    fn new(player: Child) -> Result<Self> {
+        let mut running = Self { player, watchdog: None };
+        // Keep the watchdog alive if the terminal signals the app's process group.
+        running.watchdog = Some(Process::new("/bin/sh")
+            .args(["-c", "read _; kill -KILL \"$1\"", "sh", &running.player.id().to_string()])
+            .process_group(0)
             .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn()
-            .ok();
-        Running { player, watchdog }
+            .spawn().context("Couldn't start the Spotify player watchdog")?);
+        Ok(running)
     }
 }
 
@@ -82,6 +85,7 @@ struct State {
     live: Live,
     jobs: Option<mpsc::Sender<Job>>,
     child: Option<Running>,
+    shutting_down: bool,
     /// Bumped to retire a supervisor thread.
     run: u64,
     output: Option<String>,
@@ -107,7 +111,7 @@ impl Engine {
         use std::os::unix::fs::DirBuilderExt as _;
         // Holds the Spotify session and key, so owner-only.
         fs::DirBuilder::new().recursive(true).mode(0o700).create(dir.join("data"))?;
-        let state = State { status: Status::NotInstalled, live: Live::default(), jobs: None, child: None, run: 0, output: None, cache_mb: 1024 };
+        let state = State { status: Status::NotInstalled, live: Live::default(), jobs: None, child: None, shutting_down: false, run: 0, output: None, cache_mb: 1024 };
         Ok(Arc::new(Engine { dir, state: Mutex::new(state) }))
     }
 
@@ -145,6 +149,9 @@ impl Engine {
     pub fn start(self: &Arc<Self>) {
         self.stop();
         let mut s = self.state.lock().unwrap();
+        if s.shutting_down {
+            return;
+        }
         s.run += 1;
         let run = s.run;
         s.status = if self.binary().exists() { Status::Starting } else { Status::NotInstalled };
@@ -155,8 +162,20 @@ impl Engine {
     }
 
     pub fn stop(&self) {
+        self.stop_player(false);
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_player(true);
+    }
+
+    fn stop_player(&self, shutting_down: bool) {
         let child = {
             let mut s = self.state.lock().unwrap();
+            if s.shutting_down {
+                return;
+            }
+            s.shutting_down = shutting_down;
             s.run += 1;
             s.jobs = None;
             s.live = Live::default();
@@ -290,31 +309,29 @@ impl Engine {
     fn session(&self, run: u64) -> Result<Exit> {
         let (binary, data) = (self.binary(), self.data());
         verify(&binary)?;
-        end_orphan(&data, &binary);
-        let _ = fs::remove_file(data.join("ws.port"));
         let log = self.dir.join("soloist.log");
-        let out = fs::File::create(&log)?;
         let (output, cache_mb) = {
             let s = self.state.lock().unwrap();
             (s.output.clone(), s.cache_mb.to_string())
         };
         // A missing device would stop the player from starting.
         let output = output.filter(|uid| crate::audio::outputs().iter().any(|o| o.uid == *uid));
-        let child = Process::new(&binary)
-            .args(output.iter().flat_map(|uid| ["--audio-device", uid.as_str()]))
-            .args(["--device-name", DEVICE_NAME, "--ws", "127.0.0.1:0", "--cache-size", &cache_mb, "--data-dir"]).arg(&data)
-            .arg("--cache-dir").arg(self.dir.join("cache"))
-            .current_dir(&self.dir)
-            .stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out)
-            .spawn()?;
         {
             let mut s = self.state.lock().unwrap();
-            s.child = Some(Running::new(child));
-            if s.run != run {
-                // Stopped while we were spawning.
-                s.child = None;
+            if s.run != run || s.shutting_down {
                 bail!("stopped");
             }
+            end_orphan(&data, &binary);
+            let _ = fs::remove_file(data.join("ws.port"));
+            let out = fs::File::create(&log)?;
+            let child = Process::new(&binary)
+                .args(output.iter().flat_map(|uid| ["--audio-device", uid.as_str()]))
+                .args(["--device-name", DEVICE_NAME, "--ws", "127.0.0.1:0", "--cache-size", &cache_mb, "--data-dir"]).arg(&data)
+                .arg("--cache-dir").arg(self.dir.join("cache"))
+                .current_dir(&self.dir)
+                .stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out)
+                .spawn()?;
+            s.child = Some(Running::new(child)?);
         }
         let started = Instant::now();
         let port = loop {
@@ -720,7 +737,7 @@ mod tests {
             "playback": {"duration_ms": 200000, "content_ratings": ["explicit"]}}})
     }
 
-    fn wait(what: &str, f: impl Fn() -> bool) {
+    fn wait(what: &str, mut f: impl FnMut() -> bool) {
         for _ in 0..100 {
             if f() {
                 return;
@@ -728,6 +745,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("timed out waiting for {what}");
+    }
+
+    #[test]
+    fn watchdog_kills_player_when_app_pipe_closes() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let player = Process::new("/bin/sleep").arg("60").spawn().unwrap();
+        let mut running = Running::new(player).unwrap();
+        drop(running.watchdog.as_mut().unwrap().stdin.take());
+
+        let mut exit = None;
+        wait("watchdog to kill the player", || {
+            exit = running.player.try_wait().unwrap();
+            exit.is_some()
+        });
+        assert_eq!(exit.unwrap().signal(), Some(9));
+    }
+
+    #[test]
+    fn shutdown_stops_player_and_disallows_restart() {
+        let dir = std::env::temp_dir().join(format!("gpui-spot-shutdown-{}", std::process::id()));
+        let engine = Engine::at(dir.clone()).unwrap();
+        // A file is enough to make start() attempt to launch a supervisor.
+        fs::write(engine.binary(), "").unwrap();
+
+        let child = Process::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id().to_string();
+        engine.state.lock().unwrap().child = Some(Running::new(child).unwrap());
+        engine.shutdown();
+        assert!(!Process::new("/bin/kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success());
+
+        let stopped_run = engine.state.lock().unwrap().run;
+        engine.start();
+        let state = engine.state.lock().unwrap();
+        assert!(state.child.is_none());
+        assert_eq!(state.run, stopped_run);
+        drop(state);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

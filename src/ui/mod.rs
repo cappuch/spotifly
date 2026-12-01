@@ -903,7 +903,27 @@ impl Render for Workspace {
             return base.child(self.render_sign_in(cx)).into_any_element();
         }
 
-        base.on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
+        let drag_move = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            this.drag_to(event.position, cx);
+        });
+        let drag_end = cx.listener(|this, event: &MouseUpEvent, _, cx| {
+            if event.button == MouseButton::Left && this.drag.is_some() {
+                this.drag_end(cx);
+            }
+        });
+        let drag_events = canvas(|_, _, _| {}, move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    drag_move(event, window, cx);
+                }
+            });
+        }).absolute().size_0();
+        let toast = self.toast.clone().map(|text| {
+            div().absolute().bottom(px(92.)).right(px(24.)).max_w(px(420.))
+                .rounded(px(10.)).bg(t.raised).px(px(14.)).py(px(8.)).child(text)
+        });
+        let ui = base.capture_any_mouse_up(drag_end)
+            .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 if let Some(p) = this.player.clone() {
                     p.update(cx, |p, cx| p.toggle(cx));
                 }
@@ -948,17 +968,17 @@ impl Render for Workspace {
                 this.full = true;
                 cx.notify();
             }))
-            .child(drag_events)
-            .when(full < 0.999, |el| {
+            .when(self.drag.is_some(), |el| el.child(drag_events))
+            .when(!self.full, |el| {
                 el.child(self.render_sidebar(cx))
                     .child(self.render_main(window, cx))
                     .child(self.render_panel(window, cx))
             })
-            .when(full > 0.002, |el| el.child(self.render_full(full, window, cx)))
+            .when(self.full, |el| el.child(self.render_full(window, cx)))
             .when_some(self.render_settings(cx), |el, p| el.child(p))
             .when_some(self.render_setup(cx), |el, p| el.child(p))
             .when_some(self.render_popup(cx), |el, p| el.child(p))
-            .when_some(self.render_toast(cx), |el, p| el.child(p));
+            .children(toast);
         if self.anim.finish() {
             window.request_animation_frame();
         }

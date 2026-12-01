@@ -5,13 +5,22 @@ use crate::engine::{DEVICE_NAME, Engine, Status};
 use gpui_component::input::Input;
 
 impl Workspace {
-    fn engine(&self) -> Option<Arc<Engine>> {
+    pub(super) fn engine(&self) -> Option<Arc<Engine>> {
         self.backend.as_ref().and_then(|b| b.engine().cloned())
     }
 
     /// Redraws when the player's status changes.
     pub(super) fn watch_engine(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.engine() else { return };
+        // Closing the last window can release Workspace before GPUI runs quit callbacks.
+        let quitting_engine = Arc::downgrade(&engine);
+        App::on_app_quit(cx, move |_| {
+            if let Some(engine) = quitting_engine.upgrade() {
+                engine.shutdown();
+            }
+            async {}
+        })
+        .detach();
         engine.start();
         let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
@@ -37,14 +46,6 @@ impl Workspace {
                     break;
                 }
             }
-        })
-        .detach();
-        cx.on_app_quit(|this, _| {
-            // Blocks briefly so no music outlives the window.
-            if let Some(e) = this.engine() {
-                e.stop();
-            }
-            async {}
         })
         .detach();
     }

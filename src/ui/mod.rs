@@ -43,24 +43,24 @@ pub fn bind(cx: &mut App) {
     let w = Some("Workspace");
     let no_input = Some("Workspace && !Input");
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-m", Minimize, None),
         KeyBinding::new("space", TogglePlay, no_input),
-        KeyBinding::new("cmd-right", NextTrack, no_input),
-        KeyBinding::new("cmd-left", PrevTrack, no_input),
-        KeyBinding::new("cmd-up", VolumeUp, no_input),
-        KeyBinding::new("cmd-down", VolumeDown, no_input),
-        KeyBinding::new("cmd-[", GoBack, w),
-        KeyBinding::new("cmd-]", GoForward, w),
-        KeyBinding::new("cmd-f", FocusSearch, w),
-        KeyBinding::new("cmd-l", ShowLyrics, w),
-        KeyBinding::new("cmd-u", ShowQueue, w),
-        KeyBinding::new("cmd-shift-f", ToggleFull, w),
-        KeyBinding::new("cmd-r", Refresh, w),
-        KeyBinding::new("cmd-d", Love, w),
-        KeyBinding::new("cmd-,", OpenSettings, w),
-        KeyBinding::new("cmd-\\", ToggleSidebar, w),
-        KeyBinding::new("cmd-shift-v", ToggleVisual, w),
+        KeyBinding::new("secondary-right", NextTrack, no_input),
+        KeyBinding::new("secondary-left", PrevTrack, no_input),
+        KeyBinding::new("secondary-up", VolumeUp, no_input),
+        KeyBinding::new("secondary-down", VolumeDown, no_input),
+        KeyBinding::new("secondary-[", GoBack, w),
+        KeyBinding::new("secondary-]", GoForward, w),
+        KeyBinding::new("secondary-f", FocusSearch, w),
+        KeyBinding::new("secondary-l", ShowLyrics, w),
+        KeyBinding::new("secondary-u", ShowQueue, w),
+        KeyBinding::new("secondary-shift-f", ToggleFull, w),
+        KeyBinding::new("secondary-r", Refresh, w),
+        KeyBinding::new("secondary-d", Love, w),
+        KeyBinding::new("secondary-,", OpenSettings, w),
+        KeyBinding::new("secondary-\\", ToggleSidebar, w),
+        KeyBinding::new("secondary-shift-v", ToggleVisual, w),
         KeyBinding::new("escape", Escape, no_input),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -942,7 +942,7 @@ enum Fetched {
 fn sync_component_theme(window: &mut Window, cx: &mut App) {
     gpui_component::Theme::sync_system_appearance(Some(window), cx);
     let theme = gpui_component::Theme::global_mut(cx);
-    theme.background = transparent_black();
+    theme.background = if cfg!(target_os = "macos") { transparent_black() } else { Theme::of(window).sidebar };
     theme.font_family = ".SystemUIFont".into();
 }
 

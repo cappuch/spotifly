@@ -4,7 +4,7 @@
 //! Soloist may not be redistributed, so it's downloaded from Spotify on request
 //! and only run if it carries Spotify's code signature.
 
-use crate::{auth, model::*};
+use crate::{auth, model::*, platform::{self, verify}};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +12,6 @@ use std::{
     fs,
     io::{Read as _, Write as _},
     net::TcpStream,
-    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Child, Command as Process, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -20,9 +19,6 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
-const URL: &str = "https://soloist-builds.spotifycdn.com/soloist_release_osx_arm64.tar.gz";
-/// Apple-issued signature belonging to Spotify's developer team.
-const REQUIREMENT: &str = r#"=anchor apple generic and certificate leaf[subject.OU] = "2FNC3A47ZF""#;
 pub const DEVICE_NAME: &str = "gpui-spot";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,33 +44,24 @@ struct Live {
 type Reply = mpsc::Sender<Result<()>>;
 type Job = (Value, Option<Reply>);
 
-/// The player, plus a tiny process that ends it if this app dies uncleanly:
-/// its stdin closes when we go away, whatever the reason.
 struct Running {
     player: Child,
-    watchdog: Option<Child>,
+    guard: Option<platform::Guard>,
 }
 
 impl Running {
     fn new(player: Child) -> Result<Self> {
-        let mut running = Self { player, watchdog: None };
-        // Keep the watchdog alive if the terminal signals the app's process group.
-        running.watchdog = Some(Process::new("/bin/sh")
-            .args(["-c", "read _; kill -KILL \"$1\"", "sh", &running.player.id().to_string()])
-            .process_group(0)
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().context("Couldn't start the Spotify player watchdog")?);
+        // Built first, so a guard that won't start still takes the player down.
+        let mut running = Self { player, guard: None };
+        running.guard = Some(platform::Guard::new(&running.player)?);
         Ok(running)
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // Retire the watchdog first, so it can't signal a recycled pid.
-        if let Some(w) = &mut self.watchdog {
-            let _ = w.kill();
-            let _ = w.wait();
-        }
+        // Retire the guard first, so it can't signal a recycled pid.
+        self.guard = None;
         let _ = self.player.kill();
         let _ = self.player.wait();
     }
@@ -108,15 +95,20 @@ impl Engine {
     }
 
     fn at(dir: PathBuf) -> Result<Arc<Engine>> {
-        use std::os::unix::fs::DirBuilderExt as _;
-        // Holds the Spotify session and key, so owner-only.
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir.join("data"))?;
+        fs::create_dir_all(dir.join("data"))?;
+        // Holds the Spotify session and key, so owner-only. On Windows the
+        // profile folder already is.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(dir.join("data"), fs::Permissions::from_mode(0o700))?;
+        }
         let state = State { status: Status::NotInstalled, live: Live::default(), jobs: None, child: None, shutting_down: false, run: 0, output: None, cache_mb: 1024 };
         Ok(Arc::new(Engine { dir, state: Mutex::new(state) }))
     }
 
     fn binary(&self) -> PathBuf {
-        self.dir.join("soloist")
+        self.dir.join(platform::SOLOIST)
     }
     fn data(&self) -> PathBuf {
         self.dir.join("data")
@@ -184,8 +176,8 @@ impl Engine {
         };
         if let Some(mut c) = child {
             // SIGTERM first so Soloist can sign off from Connect cleanly.
-            let _ = Process::new("/bin/kill").arg(c.player.id().to_string()).status();
-            let until = Instant::now() + Duration::from_secs(2);
+            platform::ask_to_stop(c.player.id());
+            let until = Instant::now() + Duration::from_secs(if cfg!(unix) { 2 } else { 0 });
             while Instant::now() < until && matches!(c.player.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -223,13 +215,14 @@ impl Engine {
         let tmp = self.dir.join("download");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp)?;
-        let archive = tmp.join("soloist.tar.gz");
+        let url = platform::SOLOIST_URL.context("Spotify doesn't offer its player for this kind of computer")?;
+        let archive = tmp.join("soloist.archive");
         let agent = ureq::AgentBuilder::new().https_only(true).timeout(Duration::from_secs(180)).build();
         let mut body = Vec::new();
-        agent.get(URL).call().context("Couldn't download the player")?.into_reader().take(200 << 20).read_to_end(&mut body)?;
+        agent.get(url).call().context("Couldn't download the player")?.into_reader().take(200 << 20).read_to_end(&mut body)?;
         fs::write(&archive, body)?;
-        let ok = Process::new("/usr/bin/tar").arg("-xzf").arg(&archive).arg("-C").arg(&tmp).arg("soloist").status()?.success();
-        let binary = tmp.join("soloist");
+        let ok = platform::extract(&archive, &tmp)?;
+        let binary = tmp.join(platform::SOLOIST);
         if !ok || !binary.symlink_metadata().is_ok_and(|m| m.is_file()) {
             bail!("The downloaded player is damaged");
         }
@@ -245,7 +238,7 @@ impl Engine {
         fs::create_dir_all(self.data())?;
         let binary = self.binary();
         verify(&binary)?;
-        let mut child = Process::new(&binary)
+        let mut child = platform::hide_window(&mut Process::new(&binary))
             .args(["setup-api-key", "--data-dir"]).arg(self.data())
             .current_dir(&self.dir)
             .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
@@ -324,7 +317,7 @@ impl Engine {
             end_orphan(&data, &binary);
             let _ = fs::remove_file(data.join("ws.port"));
             let out = fs::File::create(&log)?;
-            let child = Process::new(&binary)
+            let child = platform::hide_window(&mut Process::new(&binary))
                 .args(output.iter().flat_map(|uid| ["--audio-device", uid.as_str()]))
                 .args(["--device-name", DEVICE_NAME, "--ws", "127.0.0.1:0", "--cache-size", &cache_mb, "--data-dir"]).arg(&data)
                 .arg("--cache-dir").arg(self.dir.join("cache"))
@@ -492,7 +485,7 @@ impl Engine {
     }
 
     fn blank_device(&self) -> Device {
-        Device { id: self.device_id().unwrap_or_default().into(), name: "This Mac".into(), kind: "Computer".into(), active: false, volume: None }
+        Device { id: self.device_id().unwrap_or_default().into(), name: platform::HERE.into(), kind: "Computer".into(), active: false, volume: None }
     }
 
     pub fn playback(&self) -> Option<Playback> {
@@ -505,7 +498,7 @@ impl Engine {
         let elapsed = (unix_ms() - at).max(0.0);
         p.progress_ms = (ms + elapsed * speed).max(0.0) as u64;
         let device = p.device.clone().unwrap_or_else(|| self.blank_device());
-        p.device = Some(Device { active: true, id: self.device_id().unwrap_or_default().into(), name: "This Mac".into(), ..device });
+        p.device = Some(Device { active: true, id: self.device_id().unwrap_or_default().into(), name: platform::HERE.into(), ..device });
         Some(p)
     }
 
@@ -594,22 +587,9 @@ fn exit_reason(code: i32, log: &Path) -> Exit {
     Exit::Died(format!("Spotify's player stopped: {}", line.trim()))
 }
 
-fn verify(binary: &Path) -> Result<()> {
-    let out = Process::new("/usr/bin/codesign").args(["--verify", "--strict", "-R", REQUIREMENT]).arg(binary).output()?;
-    if !out.status.success() {
-        bail!("The player isn't signed by Spotify, so it won't be run");
-    }
-    Ok(())
-}
-
-/// Ends a player left behind if the app was killed. Only ever touches a process
-/// whose executable is our own copy.
 fn end_orphan(data: &Path, binary: &Path) {
-    let Some(pid) = fs::read_to_string(data.join("soloist.pid")).ok().and_then(|p| p.trim().parse::<u32>().ok()) else { return };
-    let comm = Process::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "comm="]).output();
-    if comm.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == binary.to_string_lossy()) {
-        let _ = Process::new("/bin/kill").arg(pid.to_string()).status();
-        std::thread::sleep(Duration::from_millis(800));
+    if let Some(pid) = fs::read_to_string(data.join("soloist.pid")).ok().and_then(|p| p.trim().parse().ok()) {
+        platform::end_orphan(pid, binary);
     }
 }
 
@@ -617,7 +597,7 @@ fn end_orphan(data: &Path, binary: &Path) {
 fn apply(s: &mut State, v: &Value) -> Vec<&'static str> {
     let live = &mut s.live;
     let set_device = |live: &mut Live, volume: Option<u8>| {
-        let d = live.playback.device.get_or_insert_with(|| Device { name: "This Mac".into(), kind: "Computer".into(), ..Default::default() });
+        let d = live.playback.device.get_or_insert_with(|| Device { name: platform::HERE.into(), kind: "Computer".into(), ..Default::default() });
         if volume.is_some() {
             d.volume = volume;
         }
@@ -755,12 +735,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn watchdog_kills_player_when_app_pipe_closes() {
         use std::os::unix::process::ExitStatusExt as _;
 
         let player = Process::new("/bin/sleep").arg("60").spawn().unwrap();
         let mut running = Running::new(player).unwrap();
-        drop(running.watchdog.as_mut().unwrap().stdin.take());
+        drop(running.guard.as_mut().unwrap().watchdog.stdin.take());
 
         let mut exit = None;
         wait("watchdog to kill the player", || {
@@ -771,6 +752,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn shutdown_stops_player_and_disallows_restart() {
         let dir = std::env::temp_dir().join(format!("gpui-spot-shutdown-{}", std::process::id()));
         let engine = Engine::at(dir.clone()).unwrap();
@@ -859,6 +841,7 @@ mod tests {
     /// `cargo test real_player -- --ignored`
     #[test]
     #[ignore]
+    #[cfg(unix)]
     fn real_player() {
         let dir = PathBuf::from(std::env::var("ENGINE_TEST_DIR").unwrap());
         let engine = Engine::at(dir).unwrap();
@@ -889,10 +872,5 @@ mod tests {
         assert_eq!(engine.status(), Status::NotInstalled);
         assert!(!dir.join("download").exists());
         let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn rejects_other_signatures() {
-        assert!(verify(Path::new("/bin/ls")).is_err());
     }
 }

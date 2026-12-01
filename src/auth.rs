@@ -75,13 +75,20 @@ impl Session {
     /// Written via a temp file so an interrupted write can't lose the token,
     /// and created 0600 so no other account can read it.
     pub fn save(&self) -> Result<()> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         let dir = data_dir()?;
         let tmp = dir.join("session.json.tmp");
         let _ = fs::remove_file(&tmp);
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp)?;
         f.write_all(&serde_json::to_vec_pretty(self)?)?;
         f.sync_all()?;
+        drop(f);
         fs::rename(tmp, dir.join("session.json"))?;
         Ok(())
     }

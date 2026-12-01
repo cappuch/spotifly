@@ -1,5 +1,8 @@
 use gpui::{Hsla, Window, WindowAppearance, hsla, rgb};
 
+/// Solid where there's no blur to show through.
+const GLASS: f32 = if crate::platform::BLUR { 0.64 } else { 1. };
+
 /// Colours for the current system appearance.
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -34,7 +37,7 @@ impl Theme {
             sidebar: if dark { hsla(240. / 360., 0.03, 0.11, 1.) } else { hsla(0., 0., 0.96, 1.) },
             panel: if dark { rgb(0x202022) } else { rgb(0xfafafa) }.into(),
             raised: if dark { hsla(240. / 360., 0.02, 0.19, 1.) } else { hsla(0., 0., 1., 1.) },
-            glass: if dark { hsla(240. / 360., 0.04, 0.14, 0.62) } else { hsla(0., 0., 1., 0.66) },
+            glass: if dark { hsla(240. / 360., 0.04, 0.14, GLASS) } else { hsla(0., 0., 1., GLASS) },
             edge: if dark { hsla(0., 0., 1., 0.13) } else { hsla(0., 0., 0., 0.09) },
             text: ink(if dark { 0.94 } else { 0.88 }),
             dim: ink(0.55),

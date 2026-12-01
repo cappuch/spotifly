@@ -1,6 +1,6 @@
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	1970-01-01 01:00:01
-+++ b/Cargo.toml	2026-12-01 14:45:47
++++ b/Cargo.toml	2026-12-01 15:07:26
 @@ -104,130 +104,6 @@
  path = "src/gpui.rs"
  doctest = false
@@ -134,20 +134,32 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/Cargo.
  
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/LOCAL_CHANGES.md b/LOCAL_CHANGES.md
 --- a/LOCAL_CHANGES.md	1970-01-01 01:00:00
-+++ b/LOCAL_CHANGES.md	2026-12-01 14:45:47
++++ b/LOCAL_CHANGES.md	2026-12-01 15:07:26
 @@ -0,0 +1,9 @@
 +# Changes from gpui 0.2.2 (Apache-2.0, Zed Industries)
 +
 +- `Window::paint_backdrop_blur`: `scene.rs`, `window.rs`, `platform/mac/backdrop_blur.rs`,
-+  `metal_renderer.rs`, and the end of `shaders.metal`. Metal only: the Blade and Direct3D
-+  renderers don't handle the new primitive, so they no longer compile.
++  `metal_renderer.rs`, and the end of `shaders.metal`. Metal only; the Blade and Direct3D
++  renderers skip it.
 +- The blurred window background uses the Sidebar material.
 +- Examples and tests removed.
 +- Memory: the path antialiasing texture is memoryless on Apple GPUs and allocated on first use;
 +  atlas space from removed images is reused.
+diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/blade/blade_renderer.rs b/src/platform/blade/blade_renderer.rs
+--- a/src/platform/blade/blade_renderer.rs	2006-07-24 02:21:28
++++ b/src/platform/blade/blade_renderer.rs	2026-12-01 15:07:26
+@@ -813,6 +813,8 @@
+                     );
+                     encoder.draw(0, 4, 0, sprites.len() as u32);
+                 }
++                // Backdrop blur is only implemented for Metal.
++                PrimitiveBatch::BackdropBlurs(_) => {}
+                 PrimitiveBatch::Surfaces(surfaces) => {
+                     let mut _encoder = pass.with(&self.pipelines.surfaces);
+ 
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/mac/backdrop_blur.rs b/src/platform/mac/backdrop_blur.rs
 --- a/src/platform/mac/backdrop_blur.rs	1970-01-01 01:00:00
-+++ b/src/platform/mac/backdrop_blur.rs	2026-12-01 14:45:47
++++ b/src/platform/mac/backdrop_blur.rs	2026-12-01 15:07:26
 @@ -0,0 +1,157 @@
 +//! Backdrop blur: blurs the pixels under a region at half size with a two-pass
 +//! Gaussian, and draws the result back through a rounded mask.
@@ -308,7 +320,7 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/pl
 +}
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/mac/metal_atlas.rs b/src/platform/mac/metal_atlas.rs
 --- a/src/platform/mac/metal_atlas.rs	2006-07-24 02:21:28
-+++ b/src/platform/mac/metal_atlas.rs	2026-12-01 14:45:47
++++ b/src/platform/mac/metal_atlas.rs	2026-12-01 15:07:26
 @@ -59,9 +59,10 @@
  
      fn remove(&self, key: &AtlasKey) {
@@ -334,7 +346,7 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/pl
          }
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/mac/metal_renderer.rs b/src/platform/mac/metal_renderer.rs
 --- a/src/platform/mac/metal_renderer.rs	2006-07-24 02:21:28
-+++ b/src/platform/mac/metal_renderer.rs	2026-12-01 14:45:47
++++ b/src/platform/mac/metal_renderer.rs	2026-12-01 15:07:26
 @@ -1,3 +1,4 @@
 +use super::backdrop_blur::BlurPass;
  use super::metal_atlas::MetalAtlas;
@@ -460,7 +472,7 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/pl
                      underlines,
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/mac/shaders.metal b/src/platform/mac/shaders.metal
 --- a/src/platform/mac/shaders.metal	2006-07-24 02:21:28
-+++ b/src/platform/mac/shaders.metal	2026-12-01 14:45:47
++++ b/src/platform/mac/shaders.metal	2026-12-01 15:07:26
 @@ -1237,3 +1237,80 @@
  
    return color;
@@ -544,7 +556,7 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/pl
 +}
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/mac/window.rs b/src/platform/mac/window.rs
 --- a/src/platform/mac/window.rs	2006-07-24 02:21:28
-+++ b/src/platform/mac/window.rs	2026-12-01 14:45:47
++++ b/src/platform/mac/window.rs	2026-12-01 15:07:26
 @@ -2502,7 +2502,7 @@
          let view = msg_send![super(this, class!(NSVisualEffectView)), initWithFrame: frame];
          // Use a colorless semantic material. The default value `AppearanceBased`, though not
@@ -556,7 +568,7 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/pl
      }
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/mac.rs b/src/platform/mac.rs
 --- a/src/platform/mac.rs	2006-07-24 02:21:28
-+++ b/src/platform/mac.rs	2026-12-01 14:45:47
++++ b/src/platform/mac.rs	2026-12-01 15:07:26
 @@ -12,6 +12,8 @@
  #[cfg(not(feature = "macos-blade"))]
  mod metal_atlas;
@@ -566,9 +578,21 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/pl
  pub mod metal_renderer;
  
  use core_video::image_buffer::CVImageBuffer;
+diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/platform/windows/directx_renderer.rs b/src/platform/windows/directx_renderer.rs
+--- a/src/platform/windows/directx_renderer.rs	2006-07-24 02:21:28
++++ b/src/platform/windows/directx_renderer.rs	2026-12-01 15:07:26
+@@ -302,6 +302,8 @@
+                     texture_id,
+                     sprites,
+                 } => self.draw_polychrome_sprites(texture_id, sprites),
++                // Backdrop blur is only implemented for Metal.
++                PrimitiveBatch::BackdropBlurs(_) => Ok(()),
+                 PrimitiveBatch::Surfaces(surfaces) => self.draw_surfaces(surfaces),
+             }.context(format!("scene too large: {} paths, {} shadows, {} quads, {} underlines, {} mono, {} poly, {} surfaces",
+                     scene.paths.len(),
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/scene.rs b/src/scene.rs
 --- a/src/scene.rs	2006-07-24 02:21:28
-+++ b/src/scene.rs	2026-12-01 14:45:47
++++ b/src/scene.rs	2026-12-01 15:07:26
 @@ -32,6 +32,7 @@
      pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
      pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
@@ -715,7 +739,7 @@ diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/sc
  #[derive(Default, Debug, Clone)]
 diff -ruN -x examples -x docs -x tests -x Cargo.lock -x Cargo.toml.orig a/src/window.rs b/src/window.rs
 --- a/src/window.rs	2006-07-24 02:21:28
-+++ b/src/window.rs	2026-12-01 14:45:47
++++ b/src/window.rs	2026-12-01 15:07:26
 @@ -2827,6 +2827,31 @@
          }
      }

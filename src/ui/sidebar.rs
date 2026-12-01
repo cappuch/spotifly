@@ -20,7 +20,7 @@ impl Workspace {
                 linear_color_stop(t.sidebar.opacity(self.settings.sidebar_tint * 0.85), 0.),
                 linear_color_stop(t.sidebar.opacity((self.settings.sidebar_tint * 1.1).min(1.)), 1.),
             ))
-            .child(div().h(px(52.)).flex_none())
+            .child(div().h(px(if cfg!(target_os = "macos") { 52. } else { 14. })).flex_none())
             .child(
                 div().px(px(12.)).pb(px(10.)).child(
                     div()

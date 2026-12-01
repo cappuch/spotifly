@@ -119,9 +119,12 @@ fn end_to_end() {
     })
     .unwrap();
     assert_eq!(session.access_token, "first");
+    #[cfg(unix)]
+    {
     use std::os::unix::fs::PermissionsExt as _;
     let mode = std::fs::metadata(dir.join("session.json")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    }
 
     // A rejected token is refreshed once and the rotated refresh token is kept.
     let s = Spotify::new(session, None);

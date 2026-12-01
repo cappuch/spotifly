@@ -93,7 +93,7 @@ impl Workspace {
                         .child(step("2", div()
                             .child("Add this redirect URI, and tick “Web API”:")
                             .child(div().id("uri").mt(px(5.)).px(px(9.)).py(px(5.)).rounded(px(7.)).bg(t.field).cursor_pointer()
-                                .font_family("Menlo").text_size(px(12.)).child(auth::REDIRECT_URI)
+                                .font_family(if cfg!(target_os = "macos") { "Menlo" } else if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" }).text_size(px(12.)).child(auth::REDIRECT_URI)
                                 .hover(move |s| s.bg(t.selected))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(auth::REDIRECT_URI.into()));

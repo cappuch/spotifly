@@ -61,7 +61,16 @@ fn aurora(window: &mut Window, b: Bounds<Pixels>, (x, y, w, h): Area, s: &Spectr
         let cx = x + w * (0.5 + 0.42 * (t * speed + f * 2.4).sin());
         let cy = y + h * (0.5 + 0.40 * (t * speed * 1.3 + f * 1.7).cos());
         let r = unit * (0.10 + 0.20 * level + 0.06 * s.bass);
-        round_quad(window, rect(cx - r, cy - r, r * 2., r * 2.), px(r), c[i % 4].opacity(0.30 + 0.5 * level));
+        let color = c[i % 4].opacity(0.30 + 0.5 * level);
+        if crate::platform::BLUR {
+            round_quad(window, rect(cx - r, cy - r, r * 2., r * 2.), px(r), color);
+        } else {
+            // Stacked rings stand in for the blur.
+            for k in 0..14 {
+                let r = r * (1.7 - k as f32 * 0.11);
+                round_quad(window, rect(cx - r, cy - r, r * 2., r * 2.), px(r), color.opacity(0.09));
+            }
+        }
     }
     window.paint_backdrop_blur(b, px(0.), px(unit * 0.16 * blur.max(0.35)));
 }

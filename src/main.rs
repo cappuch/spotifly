@@ -1,6 +1,13 @@
+// No console window beside the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod art;
 mod anim;
+#[cfg(target_os = "macos")]
+mod audio;
+#[cfg(not(target_os = "macos"))]
+#[path = "audio_other.rs"]
 mod audio;
 mod auth;
 mod dsp;
@@ -12,6 +19,7 @@ mod lyrics;
 #[cfg(test)]
 mod mock_test;
 mod model;
+mod platform;
 mod player;
 mod theme;
 mod ui;
@@ -44,10 +52,16 @@ fn main() {
             window_min_size: Some(size(px(980.), px(620.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("gpui-spot".into()),
-                appears_transparent: true,
+                // Other systems keep their own title bar.
+                appears_transparent: cfg!(target_os = "macos"),
                 traffic_light_position: Some(point(px(19.), px(19.))),
             }),
-            window_background: WindowBackgroundAppearance::Blurred,
+            window_background: if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+            window_decorations: Some(WindowDecorations::Server),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {

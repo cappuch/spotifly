@@ -1,13 +1,22 @@
 # gpui-spot
 
-A native macOS Spotify client in Rust and [GPUI](https://www.gpui.rs), laid out like Apple Music.
+A native Spotify client for macOS, Linux and Windows in Rust and [GPUI](https://www.gpui.rs), laid out like Apple Music.
 It plays music itself; the Spotify app doesn't need to be running or installed.
 
     ./scripts/setup-gpui.sh        # prepare the patched GPUI dependency once per checkout
     cargo run --release            # sign in with Spotify
     cargo run --release -- --demo  # offline, invented music
 
-Requires an Apple Silicon Mac, Xcode's Metal toolchain and Spotify Premium.
+Run `sh scripts/setup-gpui.sh` first (Git Bash on Windows). Needs Spotify Premium, and one of:
+
+- macOS: Apple Silicon with Xcode's Metal toolchain.
+- Linux (x86_64, aarch64): a Vulkan driver, PipeWire or PulseAudio, and the packages listed in
+  `.github/workflows/build.yml`. Visualizers use `parec` (pulseaudio-utils).
+- Windows (x86_64): the MSVC toolchain and Windows SDK.
+
+Blur is macOS only; elsewhere glass is solid. Output device and sample-rate settings are macOS only.
+Shortcuts use Ctrl instead of ⌘ outside macOS. On Linux the player isn't signed, so its download is
+trusted on HTTPS alone; macOS and Windows verify Spotify's signature.
 
 ## Setup (once)
 
@@ -21,7 +30,7 @@ Requires an Apple Silicon Mac, Xcode's Metal toolchain and Spotify Premium.
 
 - `engine.rs` runs [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's headless
   player, as a hidden child process and drives it over a loopback WebSocket. It is downloaded from
-  Spotify, never bundled (its terms forbid that), and only run if signed by Spotify.
+  Spotify, never bundled (its terms forbid that), and only run if signed by Spotify (macOS, Windows).
 - `api.rs` uses the Web API for browsing, library and starting playback mid-album.
 - `lyrics.rs` looks lyrics up on [LRCLIB](https://lrclib.net), which receives the title, artist, album
   and length of each song you play.

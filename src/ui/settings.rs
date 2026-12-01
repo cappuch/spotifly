@@ -159,7 +159,7 @@ impl Workspace {
         };
         Some(
             note(text, &t)
-                .when(!matches!(self.audio.state(), TapState::Waiting), |el| {
+                .when(cfg!(target_os = "macos") && !matches!(self.audio.state(), TapState::Waiting), |el| {
                     el.child(
                         div().mt(px(6.)).flex().gap(px(14.)).text_color(t.accent)
                             .child(div().id("tap-open").cursor_pointer().hover(|s| s.underline()).child("Open System Settings")
@@ -187,13 +187,14 @@ impl Workspace {
         div()
             .child(heading("Playback & Quality"))
             .child(row("Streaming quality", "Spotify picks this automatically, up to 24-bit/44.1 kHz lossless. Its player offers no manual setting.", &t, div().text_color(t.dim).child("Automatic")))
-            .child(row("Match Spotify's sample rate", "Sets your output to 44.1 kHz so macOS doesn't resample. Restored when you quit.", &t, self.toggle("rate", s.match_rate, cx, |s, on| s.match_rate = on)))
+            .when(cfg!(target_os = "macos"), |el| el.child(row("Match Spotify's sample rate", "Sets your output to 44.1 kHz so macOS doesn't resample. Restored when you quit.", &t, self.toggle("rate", s.match_rate, cx, |s, on| s.match_rate = on))))
             .child(row("Now", "", &t, div().text_color(t.dim).child(audio::describe(&s.output))))
             .child(row("Cover artwork", "High loads 640 px covers in large views.", &t,
                 self.segments("art", &[("Standard", false), ("High", true)], s.high_res_art, cx, |s, v| s.high_res_art = v)))
             .child(row("Song cache", "Changing this restarts the player, which pauses music.", &t,
                 self.segments("cache", &[("256 MB", 256), ("1 GB", 1024), ("4 GB", 4096), ("No limit", 0)], s.cache_mb, cx, |s, v| s.cache_mb = v)))
-            .child(div().mt(px(16.)).mb(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Output device"))
+            .when(!cfg!(target_os = "macos"), |el| el.child(div().mt(px(16.)).text_size(px(12.)).text_color(t.dim).child("Sound plays on your system's default output.")))
+            .when(cfg!(target_os = "macos"), |el| el.child(div().mt(px(16.)).mb(px(6.)).font_weight(FontWeight::SEMIBOLD).child("Output device"))
             .child(div().text_size(px(12.)).text_color(t.dim).mb(px(6.)).child("Changing this restarts the player, which pauses music."))
             .children(choices.into_iter().enumerate().map(|(i, (uid, name))| {
                 let on = uid == s.output;
@@ -205,7 +206,7 @@ impl Workspace {
                         let uid = uid.clone();
                         this.edit(cx, |s| s.output = uid)
                     }))
-            }))
+            })))
             .into_any_element()
     }
 
@@ -220,7 +221,7 @@ impl Workspace {
             .children(self.tap_notice(cx))
             .child(div().mt(px(14.)).h(px(180.)).rounded(px(14.)).overflow_hidden().bg(rgb(0x101012)).child(preview))
             .child(div().mt(px(12.)).child(self.segments("visual", &Visual::ALL.map(|v| (v.name(), v)), s.visual, cx, |s, v| s.visual = v)))
-            .child(row("React to the music", "Reads the player's sound, with your permission. Nothing is recorded.", &t, self.toggle("live", s.live_visuals, cx, |s, on| s.live_visuals = on)))
+            .child(row("React to the music", if cfg!(target_os = "macos") { "Reads the player's sound, with your permission. Nothing is recorded." } else { "Listens to this computer's sound output. Nothing is recorded." }, &t, self.toggle("live", s.live_visuals, cx, |s, on| s.live_visuals = on)))
             .child(row("Spectrum in the player bar", "", &t, self.toggle("ribbon", s.bar_visual, cx, |s, on| s.bar_visual = on)))
             .child(row("Frame rate", "Lower saves battery.", &t, self.segments("fps", &[("30", 30u32), ("60", 60), ("120", 120)], s.visual_fps, cx, |s, v| s.visual_fps = v)))
             .into_any_element()

@@ -32,7 +32,7 @@ impl Workspace {
                     let alive = this.update(cx, |this, cx| {
                         if this.epoch == epoch && now == Status::Ready && this.setup {
                             this.setup = false;
-                            this.say("Playback is ready on this Mac", cx);
+                            this.say("Playback is ready", cx);
                         }
                         cx.notify();
                         this.epoch == epoch
@@ -118,9 +118,9 @@ impl Workspace {
                 .child(label)
         };
         let (title, text): (&str, String) = match &status {
-            Status::NotInstalled => ("Get Spotify's player", "Music plays through Soloist, Spotify's own invisible player. The app downloads it from Spotify (about 11 MB), checks its signature, and keeps it up to date. By using it you accept Spotify's terms.".into()),
+            Status::NotInstalled => ("Get Spotify's player", "Music plays through Soloist, Spotify's own invisible player. The app downloads it from Spotify (about 15 MB), checks it, and keeps it up to date. By using it you accept Spotify's terms.".into()),
             Status::Downloading => ("Downloading…", "Fetching and checking Spotify's player.".into()),
-            Status::NeedsKey => ("Add your Soloist key", "Spotify gives each Premium member a personal key. Generate yours, then paste it here. It's stored only on this Mac.".into()),
+            Status::NeedsKey => ("Add your Soloist key", "Spotify gives each Premium member a personal key. Generate yours, then paste it here. It's stored only on this computer.".into()),
             Status::Starting => ("Starting…", "One moment.".into()),
             Status::NeedsPairing => ("Pair once", format!("On your phone, on the same Wi-Fi, open Spotify, tap the devices icon and choose “{DEVICE_NAME}”. You won't need to do this again.")),
             Status::Ready => ("Ready", "Playback is set up.".into()),

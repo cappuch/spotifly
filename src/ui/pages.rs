@@ -45,7 +45,9 @@ impl Workspace {
                     .flex_none()
                     .h(px(46.))
                     // Keep the controls clear of the native traffic lights as the sidebar retracts.
-                    .pl(px((88. - self.sidebar_width).max(20.)))
+                    .pl(px(if cfg!(target_os = "macos") { (88. - self.sidebar_width).max(20.) } else { 20. }))
+                    // Wayland desktops may draw no title bar.
+                    .when(cfg!(target_os = "linux"), |el| el.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()))
                     .pr(px(20.))
                     .flex()
                     .items_center()

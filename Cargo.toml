@@ -21,9 +21,15 @@ dirs = "6"
 futures = "0.3"
 rust-embed = "8"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+rustfft = "6.4.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"
-rustfft = "6.4.1"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.16"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 # Keep UI dependencies fast even in debug builds.
 [profile.dev.package."*"]
@@ -35,3 +41,5 @@ lto = "thin"
 # GPUI 0.2.2 plus a Metal backdrop-blur primitive; see vendor/gpui/LOCAL_CHANGES.md.
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
+# 0.2.3 with one fix so it builds on Linux with current libc.
+xattr = { path = "vendor/xattr" }

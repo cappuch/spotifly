@@ -38,7 +38,7 @@ pub struct ArtCache {
 
 impl ArtCache {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let disk = dirs::cache_dir().map(|d| d.join("gpui-spot/art"));
+        let disk = dirs::cache_dir().map(|d| d.join("spotifly/art"));
         if let Some(dir) = disk.clone() {
             cx.background_executor().spawn(async move { prune(dir) }).detach();
         }

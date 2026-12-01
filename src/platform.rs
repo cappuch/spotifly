@@ -77,11 +77,11 @@ fn signed(binary: &Path) -> Result<bool> {
 #[cfg(windows)]
 fn signed(binary: &Path) -> Result<bool> {
     // The path travels in the environment so it can't be read as script.
-    const SCRIPT: &str = "$s = Get-AuthenticodeSignature -LiteralPath $env:GPUI_SPOT_VERIFY; \
+    const SCRIPT: &str = "$s = Get-AuthenticodeSignature -LiteralPath $env:SPOTIFLY_VERIFY; \
 if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match '(^|, )O=Spotify AB(,|$)') { exit 0 } else { exit 1 }";
     Ok(tool("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .env("GPUI_SPOT_VERIFY", binary)
+        .env("SPOTIFLY_VERIFY", binary)
         .output()?.status.success())
 }
 

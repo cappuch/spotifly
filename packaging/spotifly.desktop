@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=spotifly
+Comment=Music player for Spotify
+Exec=spotifly
+Icon=spotifly
+Categories=AudioVideo;Audio;Player;
+Terminal=false

@@ -1,5 +1,5 @@
 name: build
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -7,7 +7,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          # Newer macOS images need a separate Metal toolchain download.
+          - { os: macos-15, name: spotifly-macos-arm64, file: target/spotifly-macos-arm64.zip }
+          # The oldest image, so the AppImage runs on older distributions.
+          - { os: ubuntu-22.04, name: spotifly-linux-x86_64, file: target/spotifly-x86_64.AppImage }
+          - { os: windows-latest, name: spotifly-windows-x86_64, file: target/release/spotifly.exe }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -18,15 +23,28 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+          sudo apt-get install -y cmake clang pkg-config file libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev
+      - name: Link the C runtime into the exe
+        if: runner.os == 'Windows'
+        run: echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: sh scripts/setup-gpui.sh
       - run: cargo test --locked
-      - run: cargo build --release --locked
+      - name: macOS app
+        if: runner.os == 'macOS'
+        run: |
+          sh scripts/bundle.sh
+          # ditto keeps the executable bit and signature.
+          ditto -c -k --keepParent target/spotifly.app target/spotifly-macos-arm64.zip
+      - name: Windows exe
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked
+      - name: Linux AppImage
+        if: runner.os == 'Linux'
+        run: sh scripts/appimage.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: gpui-spot-${{ runner.os }}
-          path: |
-            target/release/gpui-spot
-            target/release/gpui-spot.exe
+          name: ${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error

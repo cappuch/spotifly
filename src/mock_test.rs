@@ -97,12 +97,12 @@ fn serve() -> (String, Log) {
 #[test]
 fn end_to_end() {
     let (base, log) = serve();
-    let dir = std::env::temp_dir().join(format!("gpui-spot-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("spotifly-test-{}", std::process::id()));
     // SAFETY: the only test that touches these variables.
     unsafe {
-        std::env::set_var("GPUI_SPOT_ACCOUNTS_BASE", &base);
-        std::env::set_var("GPUI_SPOT_API_BASE", &base);
-        std::env::set_var("GPUI_SPOT_DATA_DIR", &dir);
+        std::env::set_var("SPOTIFLY_ACCOUNTS_BASE", &base);
+        std::env::set_var("SPOTIFLY_API_BASE", &base);
+        std::env::set_var("SPOTIFLY_DATA_DIR", &dir);
     }
 
     // Sign in: play the browser's part.

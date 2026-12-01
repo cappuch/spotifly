@@ -19,7 +19,7 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
-pub const DEVICE_NAME: &str = "gpui-spot";
+pub const DEVICE_NAME: &str = "spotifly";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -754,7 +754,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn shutdown_stops_player_and_disallows_restart() {
-        let dir = std::env::temp_dir().join(format!("gpui-spot-shutdown-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("spotifly-shutdown-{}", std::process::id()));
         let engine = Engine::at(dir.clone()).unwrap();
         // A file is enough to make start() attempt to launch a supervisor.
         fs::write(engine.binary(), "").unwrap();
@@ -803,7 +803,7 @@ mod tests {
                 }
             }
         });
-        let dir = std::env::temp_dir().join(format!("gpui-spot-engine-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("spotifly-engine-{}", std::process::id()));
         let engine = Engine::at(dir.clone()).unwrap();
         let e = engine.clone();
         std::thread::spawn(move || e.converse(0, port));
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn never_downloads_unasked() {
-        let dir = std::env::temp_dir().join(format!("gpui-spot-idle-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("spotifly-idle-{}", std::process::id()));
         let engine = Engine::at(dir.clone()).unwrap();
         engine.start();
         std::thread::sleep(Duration::from_millis(600));

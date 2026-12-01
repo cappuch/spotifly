@@ -1,4 +1,4 @@
-# gpui-spot
+# spotifly
 
 A native Spotify client for macOS, Linux and Windows in Rust and [GPUI](https://www.gpui.rs), laid out like Apple Music.
 It plays music itself; the Spotify app doesn't need to be running or installed.
@@ -21,9 +21,9 @@ trusted on HTTPS alone; macOS and Windows verify Spotify's signature.
 ## Setup (once)
 
 1. At <https://developer.spotify.com/dashboard> create an app, add the redirect URI
-   `http://127.0.0.1:8898/callback`, tick Web API, and paste its Client ID into gpui-spot.
+   `http://127.0.0.1:8898/callback`, tick Web API, and paste its Client ID into spotifly.
 2. Click **Set Up Playback** in the sidebar: download the player, paste your key from
-   <https://developer.spotify.com/dashboard/soloist>, then pick "gpui-spot" from the devices
+   <https://developer.spotify.com/dashboard/soloist>, then pick "spotifly" from the devices
    list in Spotify on your phone, on the same Wi-Fi.
 
 ## How it works
@@ -35,7 +35,8 @@ trusted on HTTPS alone; macOS and Windows verify Spotify's signature.
 - `lyrics.rs` looks lyrics up on [LRCLIB](https://lrclib.net), which receives the title, artist, album
   and length of each song you play.
 
-Files: `~/Library/Application Support/gpui-spot` (session, player) and `~/Library/Caches/gpui-spot` (artwork).
+Files: `~/spotifly` (macOS, Linux) or `%APPDATA%\spotifly` (Windows) holds the session, settings and player;
+artwork is in the system cache folder. A folder from when this was called gpui-spot is moved over on first launch.
 
 ## Spotify's limits
 
@@ -55,9 +56,15 @@ Spotify chooses the streaming quality itself; its player has no setting for it.
 Visualizers listen to the player through a macOS 14.2+ process tap, without touching its sound. That needs
 the "System Audio Recording" permission, which macOS only offers to an app bundle:
 
-    ./scripts/bundle.sh && open target/gpui-spot.app
+    ./scripts/bundle.sh && open target/spotifly.app
 
 Also: ⌘\ sidebar · ⇧⌘V visualizer.
+
+## Packages
+
+`.github/workflows/build.yml` builds a zipped `.app` (Apple Silicon), an `.exe` and an x86_64 AppImage on every
+push; they are attached to the run. None are signed with a developer certificate, so macOS and Windows warn on
+first open. Locally: `scripts/bundle.sh` (macOS), `scripts/appimage.sh` (Linux).
 
 ## Tests
 

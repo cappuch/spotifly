@@ -154,7 +154,7 @@ impl Workspace {
         let text = match self.audio.state() {
             TapState::Running | TapState::Off => return None,
             TapState::Waiting => "Starts when music plays on this Mac.".to_string(),
-            TapState::NeedsPermission => "macOS is blocking access to the player's sound. Turn on gpui-spot under Screen & System Audio Recording → System Audio Recording Only, then try again. (Run the .app, not the bare binary.)".to_string(),
+            TapState::NeedsPermission => "macOS is blocking access to the player's sound. Turn on spotifly under Screen & System Audio Recording → System Audio Recording Only, then try again. (Run the .app, not the bare binary.)".to_string(),
             TapState::Failed(e) => e,
         };
         Some(

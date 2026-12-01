@@ -109,7 +109,7 @@ pub fn outputs() -> Vec<Output> {
         let mut n = 0;
         unsafe { AudioObjectGetPropertyDataSize(id, &addr(b"stm#", b"outp"), 0, ptr::null(), &mut n) };
         // Skip our own private aggregate.
-        let uid = get_string(id, b"uid ").ok().filter(|u| n > 0 && !u.starts_with("gpui-spot-"))?;
+        let uid = get_string(id, b"uid ").ok().filter(|u| n > 0 && !u.starts_with("spotifly-"))?;
         Some(Output { uid, name: get_string(id, b"lnam").ok()? })
     }).collect()
 }
@@ -401,7 +401,7 @@ impl Tap {
                 Retained::from_raw(raw).ok_or_else(|| anyhow!("Couldn't describe the audio tap"))?
             };
             let _: () = msg_send![&*desc, setUUID: &*uuid];
-            let _: () = msg_send![&*desc, setName: &*NSString::from_str("gpui-spot visualizers")];
+            let _: () = msg_send![&*desc, setName: &*NSString::from_str("spotifly visualizers")];
             let _: () = msg_send![&*desc, setPrivate: true];
             // CATapUnmuted: leave the player's own sound alone.
             let _: () = msg_send![&*desc, setMuteBehavior: 0isize];
@@ -419,8 +419,8 @@ impl Tap {
             let list = |v: Retained<AnyObject>| -> Retained<AnyObject> { Retained::cast_unchecked(NSArray::from_retained_slice(&[v])) };
             let uuid_text = uuid.UUIDString().to_string();
             let aggregate = dict(&[
-                ("uid", s(&format!("gpui-spot-{uuid_text}"))),
-                ("name", s("gpui-spot")),
+                ("uid", s(&format!("spotifly-{uuid_text}"))),
+                ("name", s("spotifly")),
                 ("private", n(1)),
                 ("stacked", n(0)),
                 ("tapautostart", n(1)),

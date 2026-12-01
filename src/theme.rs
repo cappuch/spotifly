@@ -29,7 +29,7 @@ impl Theme {
     pub fn of(window: &Window) -> Theme {
         let dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
         #[cfg(debug_assertions)]
-        let dark = std::env::var("GPUI_SPOT_LIGHT").is_err() && dark;
+        let dark = std::env::var("SPOTIFLY_LIGHT").is_err() && dark;
         let ink = |a| if dark { hsla(0., 0., 1., a) } else { hsla(0., 0., 0., a) };
         Theme {
             dark,

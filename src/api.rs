@@ -13,7 +13,7 @@ use std::{
 
 pub fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .user_agent(concat!("gpui-spot/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("spotifly/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Duration::from_secs(8))
         .timeout(Duration::from_secs(20))
         .build()
@@ -58,7 +58,7 @@ impl Spotify {
     pub fn new(session: Session, engine: Option<std::sync::Arc<Engine>>) -> Self {
         Spotify {
             agent: agent(),
-            base: auth::endpoint("GPUI_SPOT_API_BASE", "https://api.spotify.com/v1"),
+            base: auth::endpoint("SPOTIFLY_API_BASE", "https://api.spotify.com/v1"),
             session: Mutex::new(session),
             blocked_until: Mutex::new(None),
             device: Mutex::new(None),

@@ -16,7 +16,7 @@ struct Record {
 pub fn fetch(agent: &ureq::Agent, track: &Track) -> Result<Lyrics> {
     let Some(artist) = track.artists.first() else { return Ok(Lyrics::Missing) };
     let secs = (track.duration_ms as f64 / 1000.0).round().clamp(1.0, 3600.0) as u64;
-    let base = crate::auth::endpoint("GPUI_SPOT_LRCLIB_BASE", "https://lrclib.net");
+    let base = crate::auth::endpoint("SPOTIFLY_LRCLIB_BASE", "https://lrclib.net");
     let res = agent
         .get(&format!("{base}/api/get"))
         .query("track_name", &track.title)

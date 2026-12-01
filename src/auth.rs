@@ -9,7 +9,7 @@ use std::{
     fs,
     io::{Read as _, Write as _},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -35,7 +35,7 @@ pub fn endpoint(var: &str, default: &str) -> String {
 }
 
 fn accounts() -> String {
-    endpoint("GPUI_SPOT_ACCOUNTS_BASE", "https://accounts.spotify.com")
+    endpoint("SPOTIFLY_ACCOUNTS_BASE", "https://accounts.spotify.com")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,13 +57,46 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// Windows: `%APPDATA%\spotifly`. Elsewhere: `~/spotifly`.
 pub fn data_dir() -> Result<PathBuf> {
-    let dir = match std::env::var_os("GPUI_SPOT_DATA_DIR") {
+    let dir = match std::env::var_os("SPOTIFLY_DATA_DIR") {
         Some(d) => PathBuf::from(d),
-        None => dirs::data_dir().context("no data directory")?.join("gpui-spot"),
+        None => {
+            let base = if cfg!(windows) { dirs::data_dir() } else { dirs::home_dir() };
+            let dir = base.context("no data directory")?.join("spotifly");
+            if let Some(old) = dirs::data_dir() {
+                adopt(&old.join("gpui-spot"), &dir);
+            }
+            dir
+        }
     };
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Moves the folder used before the app was renamed, keeping the sign-in and
+/// the paired player. Never replaces an existing folder.
+fn adopt(old: &Path, new: &Path) {
+    if old.is_dir() && !new.exists() {
+        if let Err(e) = fs::rename(old, new) {
+            eprintln!("could not move {} to {}: {e}", old.display(), new.display());
+        }
+    }
+}
+
+#[test]
+fn adopts_the_old_folder_once() {
+    let root = std::env::temp_dir().join(format!("spotifly-adopt-{}", std::process::id()));
+    let (old, new) = (root.join("old"), root.join("new"));
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("session.json"), "first").unwrap();
+    adopt(&old, &new);
+    assert!(!old.exists());
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("session.json"), "second").unwrap();
+    adopt(&old, &new);
+    assert_eq!(fs::read_to_string(new.join("session.json")).unwrap(), "first");
+    fs::remove_dir_all(root).unwrap();
 }
 
 impl Session {
@@ -213,7 +246,7 @@ fn wait_for_code(listener: &TcpListener, state: &str, cancel: &AtomicBool) -> Re
             None => ("404 Not Found", "Not found"),
         };
         let body = format!(
-            "<!doctype html><meta charset=utf-8><title>gpui-spot</title><body style='font:20px -apple-system;\
+            "<!doctype html><meta charset=utf-8><title>spotifly</title><body style='font:20px -apple-system;\
 display:grid;place-items:center;height:90vh;background:#161618;color:#fff'>{message}"
         );
         let _ = write!(

@@ -51,7 +51,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(980.), px(620.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("gpui-spot".into()),
+                title: Some("spotifly".into()),
                 // Other systems keep their own title bar.
                 appears_transparent: cfg!(target_os = "macos"),
                 traffic_light_position: Some(point(px(19.), px(19.))),

@@ -65,7 +65,7 @@ pub fn bind(cx: &mut App) {
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![
-        Menu { name: "gpui-spot".into(), items: vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator(), MenuItem::action("Quit gpui-spot", Quit)] },
+        Menu { name: "spotifly".into(), items: vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator(), MenuItem::action("Quit spotifly", Quit)] },
         Menu {
             name: "View".into(),
             items: vec![
@@ -339,10 +339,10 @@ impl Workspace {
         this
     }
 
-    /// `GPUI_SPOT_OPEN=album:al0` and friends, for screenshots.
+    /// `SPOTIFLY_OPEN=album:al0` and friends, for screenshots.
     #[cfg(debug_assertions)]
     fn debug_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(target) = std::env::var("GPUI_SPOT_OPEN") else { return };
+        let Ok(target) = std::env::var("SPOTIFLY_OPEN") else { return };
         let (kind, id) = target.split_once(':').unwrap_or((&target, ""));
         let id = SharedString::from(id.to_string());
         match kind {

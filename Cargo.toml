@@ -1,5 +1,5 @@
 [package]
-name = "gpui-spot"
+name = "spotifly"
 version = "0.1.0"
 edition = "2024"
 description = "A native Spotify client built with GPUI, with an Apple Music-like interface"
@@ -30,6 +30,9 @@ objc2-foundation = "0.3.2"
 [target.'cfg(windows)'.dependencies]
 cpal = "0.16"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 # Keep UI dependencies fast even in debug builds.
 [profile.dev.package."*"]

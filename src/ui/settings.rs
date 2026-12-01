@@ -111,7 +111,7 @@ impl Workspace {
                             .shadow(vec![BoxShadow { color: hsla(0., 0., 0., 0.4), offset: point(px(0.), px(24.)), blur_radius: px(70.), spread_radius: px(-8.) }])
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                div().w(px(196.)).flex_none().p(px(14.)).pt(px(20.)).flex().flex_col().gap(px(3.)).bg(t.hover)
+                                div().w(px(196.)).flex_none().p(px(14.)).pt(px(20.)).flex().flex_col().gap(px(3.)).rounded_l(px(22.)).bg(t.hover)
                                     .child(div().px(px(8.)).pb(px(12.)).text_size(px(18.)).font_weight(FontWeight::BOLD).child("Settings"))
                                     .children(tabs.map(|(which, label, glyph)| {
                                         let on = self.anim.to(format!("stab-{label}"), (which == tab) as u8 as f32);
@@ -136,7 +136,7 @@ impl Workspace {
                                         div().id("settings-page").size_full().overflow_y_scroll().p(px(24.)).opacity(swap)
                                             .child(div().relative().top(px((1. - swap) * 12.)).child(content)),
                                     )
-                                    .when(swap < 1., |el| el.child(frost((1. - swap) * 14. * blur, px(0.)))),
+                                    .when(swap < 1., |el| el.child(frost((1. - swap) * 14. * blur, px(22.)))),
                             ),
                     ),
             )
@@ -316,10 +316,9 @@ impl Workspace {
     fn visuals_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let s = self.settings.clone();
-        let art = self.player.as_ref()
-            .and_then(|player| player.read(cx).state.track.as_ref()?.art.clone());
-        let tint = self.tint(art.as_ref(), cx).map_or(t.accent, |art| art.tint);
-        let preview = visualizer(s.visual, self.spectrum.clone(), tint, self.started.elapsed().as_secs_f32(), s.blur);
+        let tint = self.now_tint(cx);
+        self.visual_shown.set(true);
+        let preview = visualizer(s.visual, self.spectrum.clone(), tint, self.clock(), s.blur);
         div()
             .child(heading("Visualizers"))
             .children(self.tap_notice(cx))

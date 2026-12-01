@@ -70,9 +70,10 @@ impl Workspace {
             .child(match &track {
                 None => div().relative().flex_1().child(message("Not Playing", "Choose something to play.", &t)).into_any_element(),
                 Some(track) => {
-                    let large = track.art.as_ref().map(crate::art::large);
+                    let large = track.art.as_ref().map(|u| self.large(u));
                     let saved = player.read(cx).saved(&track.uri);
                     let album = Route::Album(track.album_id.clone());
+                    let title_in = self.anim.enter(format!("title-{}", track.id), 0., 1., 12.);
                     // On short windows the artwork gives way to the lyrics.
                     let side = (f32::from(window.viewport_size().height) * 0.34).clamp(120., 282.);
                     div()
@@ -89,7 +90,7 @@ impl Workspace {
                             ),
                         )
                         .child(
-                            div().flex_none().px(px(24.)).pt(px(16.)).pb(px(12.)).flex().items_center().gap(px(6.))
+                            div().relative().flex_none().px(px(24.)).pt(px(16.)).pb(px(12.)).flex().items_center().gap(px(6.)).opacity(0.2 + 0.8 * title_in)
                                 .child(
                                     div().flex_1().min_w_0()
                                         .child(
@@ -107,7 +108,8 @@ impl Workspace {
                                 .child(icon_button("p-love", if saved { "heart-fill" } else { "heart" }, 18., t.accent, &t)
                                     .on_click(cx.listener(|this, _, _, cx| this.love_current(cx))))
                                 .child(icon_button("p-more", "more", 16., t.accent, &t)
-                                    .on_mouse_down(MouseButton::Left, self.open_track_menu(track.clone(), Source::Queue, usize::MAX, cx))),
+                                    .on_mouse_down(MouseButton::Left, self.open_track_menu(track.clone(), Source::Queue, usize::MAX, cx)))
+                                .when(title_in < 1., |el| el.child(visual::frost(14. * self.settings.blur * (1. - title_in), px(0.)))),
                         )
                         .child(
                             div().flex_none().mx(px(24.)).mb(px(8.)).p(px(2.)).rounded(px(9.)).bg(t.field)
@@ -118,11 +120,41 @@ impl Workspace {
                                     .child(tab("Lyrics", Panel::Lyrics, cx))
                                     .child(tab("Up Next", Panel::Queue, cx))),
                         )
-                        .child(div().flex_1().min_h_0().pt(px(7. * (1. - body_in))).opacity(body_in).child(body))
+                        .child(div().flex_1().min_h_0().pt(px(7. * (1. - body_in))).relative().opacity(body_in).child(body)
+                            .when(body_in < 1., |el| el.child(visual::frost(16. * self.settings.blur * (1. - body_in), px(0.)))))
                         .into_any_element()
                 }
             })
             .into_any_element()
+    }
+
+    /// Why a visualizer is still, with a way to bring it to life.
+    fn visual_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::audio::TapState;
+        self.engine()?;
+        let text = if !self.settings.wants_tap() {
+            "Let visualizers react to the music"
+        } else {
+            match self.audio.state() {
+                TapState::NeedsPermission | TapState::Failed(_) => "Visualizers need audio access. See Settings",
+                _ => return None,
+            }
+        };
+        Some(
+            div().absolute().bottom(px(10.)).left_0().right_0().flex().justify_center().child(
+                div().id("visual-enable").px(px(16.)).py(px(9.)).rounded_full().bg(hsla(0., 0., 1., 0.2)).cursor_pointer()
+                    .hover(|s| s.bg(hsla(0., 0., 1., 0.3))).child(text)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.settings.wants_tap() {
+                            this.settings_tab = settings::Tab::Visuals;
+                            this.settings_open = true;
+                            cx.notify();
+                        } else {
+                            this.edit(cx, |s| s.live_visuals = true);
+                        }
+                    })),
+            ).into_any_element(),
+        )
     }
 
     fn panel_cover(&mut self, url: Option<&SharedString>, side: Pixels, cx: &mut Context<Self>) -> Div {
@@ -136,7 +168,7 @@ impl Workspace {
             self.art_was = std::mem::replace(&mut self.art_now, next);
             self.art_at = Instant::now();
         }
-        let blend = self.anim.since(self.art_at, 0., 0.3);
+        let blend = self.anim.since(self.art_at, 0., 0.6);
         if blend == 1. {
             self.art_was = None;
         }
@@ -151,6 +183,8 @@ impl Workspace {
                 el.child(layer(art, if self.art_now.is_some() { 1. } else { 1. - blend }))
             })
             .when_some(self.art_now.as_ref(), |el, art| el.child(layer(art, blend)))
+            // Melts from one cover into the next.
+            .when(blend < 1., |el| el.child(visual::frost(34. * self.settings.blur * (blend * std::f32::consts::PI).sin(), px(12.))))
     }
 
     fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -208,6 +242,8 @@ impl Workspace {
             Some(Lyrics::Synced(lines)) => {
                 // Lead slightly so a line lights up as it starts, not after.
                 let active = active_line(&lines, ms + 180);
+                let reading = self.drag.is_some() || Instant::now() < self.lyrics_manual_until;
+                let soften = self.settings.lyric_blur && !reading;
                 if self.drag.is_none() && Instant::now() >= self.lyrics_manual_until {
                     follow(&handle, active, window);
                 }
@@ -217,20 +253,30 @@ impl Workspace {
                         this.lyrics_manual_until = Instant::now() + Duration::from_secs(4);
                     }))
                     .children(lines.into_iter().enumerate().map(|(i, l)| {
-                        let opacity = match active {
+                        let target = match active {
                             Some(a) if a == i => 1.0,
                             Some(a) if i < a => 0.25,
-                            _ => 0.38,
+                            _ => 0.4,
+                        };
+                        let far = active.map_or(i + 1, |a| a.abs_diff(i)) as f32;
+                        let key = if big { "lyb" } else { "lyp" };
+                        // Lines far from view needn't be animated.
+                        let (opacity, haze) = if far > 14. { (target, 0.) } else {
+                            let haze = if soften { (far * 0.9).min(4.5) * if big { 1.5 } else { 1. } } else { 0. };
+                            (self.anim.enter(format!("{key}-{i}"), target, target, 11.),
+                             self.anim.enter(format!("{key}h-{i}"), haze, haze, 9.))
                         };
                         let at = l.at_ms;
                         let text = if l.text.is_empty() { SharedString::from("• • •") } else { l.text };
                         div()
                             .id(("line", i))
+                            .relative()
                             .pb(px(gap))
                             .text_color(t.text.opacity(opacity))
                             .cursor_pointer()
                             .hover(|s| s.text_color(t.text.opacity(0.75)))
                             .child(text)
+                            .when(haze > 0.3, |el| el.child(visual::frost(haze * self.settings.blur, px(0.))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.lyrics_manual_until = Instant::now();
                                 this.send(Command::Seek(at), cx);
@@ -247,13 +293,24 @@ impl Workspace {
         let p = player.read(cx);
         let (track, ms, dur, volume) = (p.state.track.clone(), p.progress(), p.duration(), p.volume());
         let backdrop = self.tint(track.as_ref().and_then(|t| t.art.as_ref()), cx);
-        let large = track.as_ref().and_then(|t| t.art.as_ref()).map(crate::art::large);
+        let large = track.as_ref().and_then(|t| t.art.as_ref()).map(|u| self.large(u));
         let view = window.viewport_size();
         let side = (f32::from(view.height) * 0.48).min(f32::from(view.width) * 0.33);
         let (ink, dim, rail) = (white(), hsla(0., 0., 1., 0.65), hsla(0., 0., 1., 0.22));
         let mut t = self.theme;
         t.hover = hsla(0., 0., 1., 0.14);
-        let lyrics = self.render_lyrics(true, window, cx);
+        let mix = self.anim.enter("full-visual", 0., f32::from(self.full_visual), 13.);
+        let lyrics = (mix < 0.99).then(|| self.render_lyrics(true, window, cx));
+        let tint = self.now_tint(cx);
+        let kind = self.settings.visual;
+        let full_bleed = kind == crate::settings::Visual::Aurora;
+        let make = |this: &Self| {
+            this.visual_shown.set(true);
+            visual::visualizer(kind, this.spectrum.clone(), tint, this.clock(), this.settings.blur)
+        };
+        let behind = (mix > 0.01 && full_bleed).then(|| make(self));
+        let beside = (mix > 0.01 && !full_bleed).then(|| make(self));
+        let notice = (mix > 0.5).then(|| self.visual_notice(cx)).flatten();
         let saved = track.as_ref().is_some_and(|t| player.read(cx).saved(&t.uri));
         div()
             .id("full")
@@ -263,9 +320,20 @@ impl Workspace {
             .bg(rgb(0x1a1a1c))
             .text_color(ink)
             .when_some(backdrop, |el, a| el.child(img(a.blur).absolute().inset_0().size_full().object_fit(ObjectFit::Fill)))
-            .child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.42)))
+            .child(div().absolute().inset_0().bg(hsla(0., 0., 0., 0.42 + 0.14 * mix)))
+            .when_some(behind, |el, v| el.child(div().absolute().inset_0().opacity(mix).child(v)))
             .child(
-                div().absolute().top(px(10.)).right(px(16.))
+                div().absolute().top(px(10.)).right(px(16.)).flex().gap(px(4.))
+                    .when(self.full_visual, |el| el.children(crate::settings::Visual::ALL.map(|v| {
+                        div().id(v.name()).px(px(11.)).h(px(30.)).flex().items_center().rounded_full().cursor_pointer().text_size(px(12.))
+                            .bg(hsla(0., 0., 1., if v == kind { 0.24 } else { 0. })).hover(|s| s.bg(hsla(0., 0., 1., 0.14)))
+                            .child(v.name())
+                            .on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |s| s.visual = v)))
+                    })))
+                    .child(icon_button("full-visual", if self.full_visual { "lyrics" } else { "wave" }, 18., ink, &t).on_click(cx.listener(|this, _, _, cx| {
+                        this.full_visual = !this.full_visual;
+                        cx.notify();
+                    })))
                     .child(icon_button("full-close", "close", 18., ink, &t).on_click(cx.listener(|this, _, _, cx| {
                         this.full = false;
                         cx.notify();
@@ -314,7 +382,11 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .child(div().flex_1().min_w_0().h_full().child(lyrics)),
+                    .child(div().relative().flex_1().min_w_0().h_full()
+                        .when_some(lyrics, |el, l| el.child(div().size_full().opacity(1. - mix).child(l))
+                            .when(mix > 0.01, |el| el.child(visual::frost(28. * self.settings.blur * mix, px(0.)))))
+                        .when_some(beside, |el, v| el.child(div().absolute().inset_0().opacity(mix).child(v)))
+                        .children(notice)),
             )
             .into_any_element()
     }

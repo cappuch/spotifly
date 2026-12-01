@@ -46,7 +46,7 @@ impl Default for Settings {
         Settings {
             eq: Eq::default(), live_visuals: false, visual: Visual::Aurora, bar_visual: true, visual_fps: 60,
             output: None, match_rate: false, cache_mb: 1024, high_res_art: true, animations: true, blur: 1.,
-            lyric_blur: true, sidebar_tint: 0.62,
+            lyric_blur: true, sidebar_tint: 0.8,
         }
     }
 }

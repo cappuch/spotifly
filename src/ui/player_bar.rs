@@ -10,6 +10,12 @@ impl Workspace {
         let (progress, duration, volume) = (p.progress(), p.duration(), p.volume());
         let fraction = if duration > 0 { progress as f32 / duration as f32 } else { 0. };
         let panel = self.panel;
+        let live = self.settings.bar_visual && self.spectrum.energy > 0.002;
+        let tint = self.now_tint(cx);
+        let ribbon = live.then(|| {
+            self.visual_shown.set(true);
+            div().absolute().left(px(190.)).right(px(230.)).bottom(px(1.)).h(px(40.)).child(visual::ribbon(self.spectrum.clone(), visual::palette(tint)[0]))
+        });
         div()
             .absolute()
             .bottom(px(18.))
@@ -29,10 +35,14 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(10.))
+                    .relative()
                     .rounded_full()
-                    .bg(t.raised)
+                    .overflow_hidden()
+                    .child(visual::frost(34. * self.settings.blur, px(31.)))
+                    .child(div().absolute().inset_0().rounded_full().bg(t.glass))
+                    .children(ribbon)
                     .border_1()
-                    .border_color(t.line)
+                    .border_color(t.edge)
                     .shadow(vec![BoxShadow {
                         color: hsla(0., 0., 0., if t.dark { 0.5 } else { 0.16 }),
                         offset: point(px(0.), px(8.)),
@@ -133,6 +143,12 @@ impl Workspace {
         let t = self.theme;
         let state = self.player.as_ref().map(|p| p.read(cx).state.clone()).unwrap_or_default();
         let dim = ink.opacity(0.6);
+        let play = self.anim.to("play-morph", f32::from(state.playing));
+        // Play and pause dissolve into each other.
+        let morph = |name: &'static str, k: f32| {
+            div().absolute().inset_0().flex().items_center().justify_center().opacity(k)
+                .child(icon(name, 24. * scale * (0.7 + 0.3 * k), ink))
+        };
         let (shuffle, repeat) = (state.shuffle, state.repeat);
         div()
             .flex()
@@ -143,7 +159,10 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.send(Command::Shuffle(!shuffle), cx))))
             .child(icon_button("t-prev", "prev", 19. * scale, ink, &t)
                 .on_click(cx.listener(|this, _, _, cx| this.send(Command::Previous, cx))))
-            .child(icon_button("t-play", if state.playing { "pause" } else { "play" }, 24. * scale, ink, &t)
+            .child(icon_button("t-play", "play", 24. * scale, transparent_black(), &t)
+                .relative()
+                .child(morph("play", 1. - play))
+                .child(morph("pause", play))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(p) = this.player.clone() {
                         p.update(cx, |p, cx| p.toggle(cx));

@@ -7,7 +7,10 @@ use image::{Frame, RgbaImage, imageops::FilterType};
 use sha2::{Digest as _, Sha256};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::Arc, time::Duration};
 
-const MAX_ENTRIES: usize = 360;
+const MAX_ENTRIES: usize = 200;
+/// Largest decoded side. Covers shown big ask for `large` art.
+const SIDE: u32 = 360;
+const LARGE_SIDE: u32 = 640;
 const MAX_INFLIGHT: usize = 8;
 
 #[derive(Clone)]
@@ -132,15 +135,16 @@ fn prune(dir: PathBuf) {
 }
 
 fn load(backend: &dyn Backend, url: &str, disk: Option<PathBuf>) -> anyhow::Result<Art> {
+    let side = if url.contains(LARGE_ID) { LARGE_SIDE } else { SIDE };
     let path = disk.filter(|_| url.starts_with("http")).map(|d| {
         let name: String = Sha256::digest(url).iter().take(16).map(|b| format!("{b:02x}")).collect();
         d.join(name)
     });
-    if let Some(art) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b).ok()) {
+    if let Some(art) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b, side).ok()) {
         return Ok(art);
     }
     let bytes = backend.art_bytes(url)?;
-    let art = decode(&bytes)?;
+    let art = decode(&bytes, side)?;
     if let Some(p) = path {
         // The cache is optional, so a failed write is fine.
         let _ = std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(p, &bytes));
@@ -148,7 +152,7 @@ fn load(backend: &dyn Backend, url: &str, disk: Option<PathBuf>) -> anyhow::Resu
     Ok(art)
 }
 
-fn decode(bytes: &[u8]) -> anyhow::Result<Art> {
+fn decode(bytes: &[u8], side: u32) -> anyhow::Result<Art> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
@@ -164,8 +168,8 @@ fn decode(bytes: &[u8]) -> anyhow::Result<Art> {
             p[c] = (luma + (p[c] as f32 - luma) * 1.5).clamp(0.0, 255.0) as u8;
         }
     }
-    let blur = image::imageops::resize(&blur, 192, 192, FilterType::CatmullRom);
-    let img = if img.width().max(img.height()) > 640 { img.resize(640, 640, FilterType::Triangle) } else { img };
+    let blur = image::imageops::resize(&blur, 96, 96, FilterType::CatmullRom);
+    let img = if img.width().max(img.height()) > side { img.resize(side, side, FilterType::Triangle) } else { img };
     Ok(Art { image: render(img.to_rgba8()), blur: render(blur), tint })
 }
 
@@ -190,6 +194,8 @@ fn tint(img: &RgbaImage) -> Hsla {
     }
     Rgba { r: sum[0] / total, g: sum[1] / total, b: sum[2] / total, a: 1.0 }.into()
 }
+
+const LARGE_ID: &str = "ab67616d0000b273";
 
 /// Spotify encodes the size in the image id; ask for the 640px cover.
 pub fn large(url: &SharedString) -> SharedString {

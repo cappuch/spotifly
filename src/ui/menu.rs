@@ -8,7 +8,12 @@ impl Workspace {
                 let at = *at;
                 let demo = self.user.id == "demo";
                 let item = self.item("signout", if demo { "Leave Demo" } else { "Sign Out" }, None, cx, |this, cx| this.sign_out(cx));
-                (at, 180., vec![item])
+                let prefs = self.item("prefs", "Settings…", Some("settings"), cx, |this, cx| {
+                    this.settings_open = true;
+                    this.outputs = crate::audio::outputs();
+                    cx.notify();
+                });
+                (at, 180., vec![prefs, item])
             }
             Popup::Devices { at } => {
                 let at = *at;
@@ -112,15 +117,16 @@ impl Workspace {
             .occlude()
             .w(px(width))
             .max_h(px(420.))
-            .overflow_y_scroll()
-            .p(px(5.))
-            .rounded(px(11.))
-            .bg(t.raised)
+            .relative()
+            .rounded(px(12.))
+            .overflow_hidden()
             .border_1()
-            .border_color(t.line)
+            .border_color(t.edge)
             .shadow_lg()
+            .child(visual::frost(30. * self.settings.blur, px(12.)))
+            .child(div().absolute().inset_0().rounded(px(12.)).bg(t.glass))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(items);
+            .child(div().id("popup-items").relative().max_h(px(418.)).overflow_y_scroll().p(px(5.)).children(items));
         let menu = if self.anim.enabled.get() {
             menu.with_animation(
                 "popup-enter",

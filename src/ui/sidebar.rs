@@ -13,9 +13,13 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .bg(t.sidebar.opacity(self.settings.sidebar_tint))
-            .border_r_1()
-            .border_color(t.line)
+            .relative()
+            // A gradient tint over the window's own blur.
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(t.sidebar.opacity(self.settings.sidebar_tint * 0.85), 0.),
+                linear_color_stop(t.sidebar.opacity((self.settings.sidebar_tint * 1.1).min(1.)), 1.),
+            ))
             .child(div().h(px(52.)).flex_none())
             .child(
                 div().px(px(12.)).pb(px(10.)).child(
@@ -114,7 +118,8 @@ impl Workspace {
             .px(px(8.))
             .rounded(px(8.))
             .cursor_pointer()
-            .when(selected, |el| el.bg(t.selected).font_weight(FontWeight::MEDIUM))
+            .bg(t.selected.opacity(self.anim.to(format!("nav-{label}"), f32::from(selected))))
+            .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
             .when(!selected, |el| el.hover(move |s| s.bg(t.hover)))
             .child(icon(name, 17., t.accent))
             .child(label)

@@ -545,7 +545,14 @@ impl Engine {
             Command::Pause => self.call(json!({"command": "pause"})),
             Command::Next => self.call(json!({"command": "skip_next"})),
             Command::Previous => self.call(json!({"command": "skip_prev"})),
-            Command::Seek(ms) => self.call(json!({"command": "seek", "position_ms": ms})),
+            Command::Seek(ms) => {
+                self.call(json!({"command": "seek", "position_ms": ms}))?;
+                // Hold the new place until the player's own position_sync lands.
+                let mut s = self.state.lock().unwrap();
+                let speed = if s.live.playback.playing { 1.0 } else { 0.0 };
+                s.live.position = (*ms as f64, unix_ms(), speed);
+                Ok(())
+            }
             Command::Volume(v) => self.call(json!({"command": "set_volume", "volume": v})),
             Command::Shuffle(on) => self.call(json!({"command": "set_shuffle", "enabled": on})),
             Command::Repeat(r) => {

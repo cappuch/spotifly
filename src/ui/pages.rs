@@ -29,7 +29,7 @@ impl Workspace {
             Route::Artists => self.render_artists(window, cx),
             Route::Songs | Route::Album(_) | Route::Playlist(_) | Route::Artist(_) => self.render_detail(route.clone(), window, cx),
         };
-        let page_in = self.anim.since(self.page_at, 0., 0.24);
+        let page_in = self.anim.since(self.page_at, 0., 0.42);
         div()
             .relative()
             .flex_1()
@@ -65,7 +65,8 @@ impl Workspace {
                     .child(icon_button("fwd", "forward", 16., if fwd { t.text } else { t.faint }, &t)
                         .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.step(true, cx) }))),
             )
-            .child(div().flex_1().min_h_0().pt(px(8. * (1. - page_in))).opacity(0.66 + 0.34 * page_in).child(page))
+            .child(div().flex_1().min_h_0().pt(px(8. * (1. - page_in))).opacity(page_in).child(page))
+            .when(page_in < 1., |el| el.child(visual::frost(26. * self.settings.blur * (1. - page_in), px(0.))))
             .child(self.render_player_bar(window, cx))
     }
 
@@ -161,8 +162,9 @@ impl Workspace {
                     .bg(base)
                     .overflow_hidden()
                     .child(
-                        div().rounded_t(px(14.)).overflow_hidden().map(|el| match self.tint(art.as_ref(), cx) {
-                            Some(a) => el.child(img(a.image).w(w).h(w).rounded_t(px(14.)).object_fit(ObjectFit::Cover)),
+                        // Fixed, so covers that aren't square can't stretch the row.
+                        div().relative().w(w).h(w).rounded_t(px(14.)).overflow_hidden().map(|el| match self.tint(art.as_ref(), cx) {
+                            Some(a) => el.child(img(a.image).absolute().top_0().left_0().w(w).h(w).rounded_t(px(14.)).object_fit(ObjectFit::Cover)),
                             None => el.child(div().w(w).h(w).bg(self.theme.placeholder)),
                         }),
                     )
@@ -405,7 +407,7 @@ impl Workspace {
                 p.title.clone(), div().child(p.owner.clone()), "Playlist".to_string(), p.art.clone(), p.description.clone(), p.uri.clone(),
             ),
         };
-        let large = art.as_ref().map(crate::art::large);
+        let large = art.as_ref().map(|u| self.large(u));
         let backdrop = self.tint(art.as_ref(), cx);
         div()
             .relative()
@@ -547,8 +549,8 @@ impl Workspace {
                     .gap(px(12.))
                     .border_b_1()
                     .border_color(t.line.opacity(0.06))
-                    .when(current, |el| el.bg(t.hover))
-                    .hover(move |s| s.bg(t.hover))
+                    .bg(t.hover.opacity(self.hover(&id).max(f32::from(current))))
+                    .on_hover(self.on_hover(&id, cx))
                     .when(!track.playable, |el| el.opacity(0.4))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.click_count() == 2 {

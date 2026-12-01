@@ -240,7 +240,9 @@ pub struct Workspace {
     art_now: Option<crate::art::Art>,
     art_was: Option<crate::art::Art>,
     art_at: Instant,
-    closing: Option<Popup>,
+    /// A visualizer was drawn this frame, so another is due.
+    visual_shown: std::cell::Cell<bool>,
+    visual_queued: bool,
     last_toast: Option<SharedString>,
     panel: Option<Panel>,
     panel_last: Panel,
@@ -308,7 +310,7 @@ impl Workspace {
             settings_swap: now, save_seq: 0, outputs: vec![], audio: crate::audio::Audio::new(),
             analyzer: crate::dsp::Analyzer::new(), spectrum: Default::default(), spectrum_at: now, started: now,
             anim: crate::anim::Anim::new(), page_at: now, panel_at: now, hovered: None, sidebar_open: true, sidebar_width: sidebar::WIDTH, panel_width: panel::WIDTH, full_visual: false,
-            art_now: None, art_was: None, art_at: now, closing: None, last_toast: None,
+            art_now: None, art_was: None, art_at: now, visual_shown: Default::default(), visual_queued: false, last_toast: None,
             panel: Some(Panel::Lyrics), panel_last: Panel::Lyrics, full: false,
             lyrics_panel: ScrollHandle::new(), lyrics_full: ScrollHandle::new(), lyrics_track: None,
             lyrics_manual_until: now,
@@ -357,6 +359,23 @@ impl Workspace {
             }
             "full" => self.full = true,
             "setup" => self.setup = true,
+            "visual" => {
+                self.full = true;
+                self.full_visual = true;
+                if let Some(v) = crate::settings::Visual::ALL.iter().find(|v| v.name().eq_ignore_ascii_case(&id)) {
+                    self.settings.visual = *v;
+                }
+            }
+            "settings" => {
+                self.settings_open = true;
+                self.outputs = crate::audio::outputs();
+                self.settings_tab = match id.as_ref() {
+                    "quality" => settings::Tab::Quality,
+                    "visuals" => settings::Tab::Visuals,
+                    "look" => settings::Tab::Look,
+                    _ => settings::Tab::Equalizer,
+                };
+            }
             "queue" => self.panel = Some(Panel::Queue),
             "menu" => {
                 let track = Demo::new().album_tracks(&Demo::new().album("al0").unwrap(), 0).unwrap().items[3].clone();
@@ -828,6 +847,51 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Advances the spectrum that visualizers draw.
+    fn update_spectrum(&mut self, cx: &App) {
+        let now = Instant::now();
+        let dt = (now - self.spectrum_at).as_secs_f32().min(0.1);
+        self.spectrum_at = now;
+        let playing = self.player.as_ref().is_some_and(|p| p.read(cx).state.playing);
+        let target = if !playing {
+            Default::default()
+        } else if self.engine().is_none() {
+            // Demo mode: there is no audio to analyze.
+            crate::dsp::Spectrum::imitation(self.clock())
+        } else {
+            self.audio.spectrum(&mut self.analyzer).unwrap_or_default()
+        };
+        self.spectrum.ease(&target, dt);
+    }
+
+    pub(super) fn clock(&self) -> f32 {
+        self.started.elapsed().as_secs_f32()
+    }
+
+    pub(super) fn now_tint(&self, cx: &mut Context<Self>) -> Hsla {
+        let art = self.player.as_ref().and_then(|p| p.read(cx).state.track.as_ref()?.art.clone());
+        self.tint(art.as_ref(), cx).map_or(self.theme.accent, |a| a.tint)
+    }
+
+    /// Paces visualizer redraws at the chosen frame rate.
+    fn queue_visual_frame(&mut self, cx: &mut Context<Self>) {
+        let moving = self.spectrum.energy > 0.002 || self.player.as_ref().is_some_and(|p| p.read(cx).state.playing);
+        if !self.visual_shown.replace(false) || !moving || self.visual_queued {
+            return;
+        }
+        self.visual_queued = true;
+        let wait = Duration::from_micros(1_000_000 / self.settings.visual_fps as u64);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.visual_queued = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn close_panel(&mut self, cx: &mut Context<Self>) {
         self.panel = None;
         cx.notify();
@@ -916,6 +980,8 @@ impl Render for Workspace {
             return base.child(self.render_sign_in(cx)).into_any_element();
         }
 
+        self.apply_audio(cx);
+        self.update_spectrum(cx);
         // Keep each sidebar's contents at a stable width while its clipping bounds move.
         self.sidebar_width = sidebar::WIDTH * self.anim.to("sidebar-width", f32::from(self.sidebar_open));
         self.panel_width = panel::WIDTH * self.anim.to("panel-width", f32::from(self.panel.is_some()));
@@ -926,10 +992,20 @@ impl Render for Workspace {
         }
 
         let drag_move = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-            this.drag_to(event.position, cx);
+            if this.drag.is_none() {
+                return;
+            }
+            // The button may have come up outside the window.
+            if event.pressed_button == Some(MouseButton::Left) {
+                this.drag_to(event.position, cx);
+            } else {
+                this.drag_end(cx);
+            }
         });
         let drag_end = cx.listener(|this, event: &MouseUpEvent, _, cx| {
             if event.button == MouseButton::Left && this.drag.is_some() {
+                // Commit where it was let go.
+                this.drag_to(event.position, cx);
                 this.drag_end(cx);
             }
         });
@@ -939,12 +1015,20 @@ impl Render for Workspace {
                     drag_move(event, window, cx);
                 }
             });
+            // Window-level, not hit-tested: overlays cover the root element.
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    drag_end(event, window, cx);
+                }
+            });
         }).absolute().size_0();
         let toast = self.last_toast.clone().filter(|_| toast_shown > 0.).map(|text| {
             div().absolute().bottom(px(82. + 10. * toast_shown)).right(px(24.)).max_w(px(420.))
-                .opacity(toast_shown).rounded(px(10.)).bg(t.raised).px(px(14.)).py(px(8.)).child(text)
+                .opacity(toast_shown).rounded(px(12.)).overflow_hidden().border_1().border_color(t.edge)
+                .child(visual::frost(24. * self.settings.blur, px(12.)))
+                .child(div().relative().rounded(px(12.)).bg(t.glass).px(px(14.)).py(px(9.)).child(text))
         });
-        let ui = base.capture_any_mouse_up(drag_end)
+        let ui = base
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 if let Some(p) = this.player.clone() {
                     p.update(cx, |p, cx| p.toggle(cx));
@@ -972,7 +1056,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Love, _, cx| this.love_current(cx)))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.popup.take().is_none() && !std::mem::take(&mut this.setup) {
+                if this.popup.take().is_none() && !std::mem::take(&mut this.settings_open) && !std::mem::take(&mut this.setup) {
                     this.full = false;
                 }
                 cx.notify();
@@ -991,7 +1075,8 @@ impl Render for Workspace {
                 this.full = true;
                 cx.notify();
             }))
-            .when(self.drag.is_some(), |el| el.child(drag_events))
+            // Always present, so a quick click's release isn't missed.
+            .child(drag_events)
             .when(full < 1., |el| {
                 el.when(self.sidebar_width > 0., |el| {
                     el.child(div().relative().flex_none().w(px(self.sidebar_width)).h_full().overflow_hidden()
@@ -1005,7 +1090,8 @@ impl Render for Workspace {
                 })
             })
             .when(full > 0., |el| {
-                el.child(div().absolute().inset_0().occlude().opacity(full)
+                el.child(visual::frost(30. * self.settings.blur * full, px(0.)))
+                    .child(div().absolute().inset_0().occlude().opacity(full)
                     .top(px(18. * (1. - full)))
                     .child(self.render_full(window, cx)))
             })
@@ -1013,6 +1099,7 @@ impl Render for Workspace {
             .when_some(self.render_setup(cx), |el, p| el.child(p))
             .when_some(self.render_popup(cx), |el, p| el.child(p))
             .children(toast);
+        self.queue_visual_frame(cx);
         if self.anim.finish() {
             window.request_animation_frame();
         }

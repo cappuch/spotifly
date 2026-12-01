@@ -21,6 +21,7 @@ impl Workspace {
             async {}
         })
         .detach();
+        self.apply_engine_options();
         engine.start();
         let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
@@ -149,9 +150,11 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(hsla(0., 0., 0., 0.45))
+                .child(visual::frost(20. * self.settings.blur, px(0.)))
+                .bg(hsla(0., 0., 0., 0.35))
                 .child(
                     div()
+                        .relative()
                         .w(px(420.))
                         .p(px(24.))
                         .flex()

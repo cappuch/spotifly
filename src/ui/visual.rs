@@ -93,7 +93,7 @@ fn wave(window: &mut Window, (x, y, w, h): Area, s: &Spectrum, c: &[Hsla; 4], t:
         let at = |i: usize| {
             let u = i as f32 / (points - 1) as f32;
             // Fade to still at both ends.
-            let env = (u * std::f32::consts::PI).sin().powf(1.3);
+            let env = envelope(u);
             let k = ((u * 255.) as usize + layer * 11) % 256;
             let sample = (s.wave[k] + s.wave[(k + 1) % 256] + s.wave[(k + 2) % 256]) / 3.;
             let drift = (u * 9. + t * (0.9 + f * 0.25) + f * 1.1).sin() * 0.16 * (0.3 + s.bass);
@@ -112,6 +112,11 @@ fn wave(window: &mut Window, (x, y, w, h): Area, s: &Spectrum, c: &[Hsla; 4], t:
             window.paint_path(path, c[layer].opacity(0.9 - f * 0.2));
         }
     }
+}
+
+/// 0 at both ends. sin(π) rounds below zero, and a negative base makes NaN.
+fn envelope(u: f32) -> f32 {
+    (u * std::f32::consts::PI).sin().max(0.).powf(1.3)
 }
 
 fn orbit(window: &mut Window, (x, y, w, h): Area, s: &Spectrum, c: &[Hsla; 4], t: f32) {
@@ -199,4 +204,20 @@ pub fn eq_curve(eq: crate::dsp::Eq, line: Hsla) -> impl IntoElement {
         },
     )
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{envelope, mix};
+    use gpui::hsla;
+    #[test]
+    fn wave_ends_are_finite() {
+        assert!((0..72).all(|i| envelope(i as f32 / 71.).is_finite()));
+    }
+    #[test]
+    fn colours_mix_the_short_way() {
+        let c = |h| hsla(h, 1., 0.5, 1.);
+        let m = mix(c(0.95), c(0.05), 0.5).h;
+        assert!(m < 0.001 || m > 0.999);
+    }
 }

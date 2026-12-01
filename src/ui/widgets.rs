@@ -46,7 +46,34 @@ pub fn equalizer(ms: u64, playing: bool, color: Hsla) -> Div {
 }
 
 impl Workspace {
+    pub(super) fn large(&self, url: &SharedString) -> SharedString {
+        if self.settings.high_res_art { crate::art::large(url) } else { url.clone() }
+    }
+
+    /// Hover as a spring: 0 at rest, 1 under the pointer.
+    pub(super) fn hover(&self, id: &SharedString) -> f32 {
+        let on = self.hovered.as_ref() == Some(id);
+        let v = self.anim.enter(format!("hv-{id}"), 0., f32::from(on), 20.);
+        if v < 0.004 { 0. } else { v }
+    }
+
+    pub(super) fn on_hover(&self, id: &SharedString, cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let id = id.clone();
+        cx.listener(move |this, over: &bool, _, cx| {
+            if *over {
+                this.hovered = Some(id.clone());
+            } else if this.hovered.as_ref() == Some(&id) {
+                this.hovered = None;
+            }
+            cx.notify();
+        })
+    }
+
     pub(super) fn cover(&self, url: Option<&SharedString>, size: Pixels, radius: Pixels, cx: &mut Context<Self>) -> Div {
+        self.cover_zoomed(url, size, radius, 0., cx)
+    }
+
+    fn cover_zoomed(&self, url: Option<&SharedString>, size: Pixels, radius: Pixels, zoom: f32, cx: &mut Context<Self>) -> Div {
         let art = url.and_then(|u| self.art.update(cx, |a, cx| a.get(u, cx)));
         div()
             .relative()
@@ -56,7 +83,16 @@ impl Workspace {
             .overflow_hidden()
             .bg(self.theme.placeholder)
             .map(|el| match art {
-                Some(a) => el.child(img(a.image).size_full().rounded(radius).object_fit(ObjectFit::Cover)),
+                Some(a) => {
+                    // Sharpens out of its own blur as it loads.
+                    let s = url.map_or(1., |u| self.anim.enter(format!("art-{u}"), 0., 1., 11.));
+                    let z = size * (0.06 * zoom);
+                    el.when(s < 1., |el| el.child(img(a.blur).absolute().inset_0().size_full().rounded(radius)))
+                        .child(
+                            img(a.image).absolute().left(-z / 2.).top(-z / 2.).size(size + z).rounded(radius + z / 2.)
+                                .opacity(s).object_fit(ObjectFit::Cover),
+                        )
+                }
                 None => el
                     .flex()
                     .items_center()
@@ -80,7 +116,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let dragging = self.drag.as_ref().filter(|d| d.0 == key);
         let value = dragging.map_or(value, |d| d.2).clamp(0., 1.);
-        let height = if dragging.is_some() { 7. } else { 4. };
+        let height = 4. + 3.5 * self.anim.to(format!("sl-{key}"), f32::from(dragging.is_some()));
         let store = self.slider_bounds.clone();
         div()
             .id(key)
@@ -147,23 +183,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = self.theme;
-        let group = id.clone();
         let radius = if round { width / 2. } else { px(9.) };
+        let over = self.hover(&id);
         div()
             .id(id.clone())
-            .group(group.clone())
             .flex_none()
             .w(width)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.go(route.clone(), cx)))
+            .on_hover(self.on_hover(&id, cx))
             .child(
-                self.cover(art, width, radius, cx).child(
+                self.cover_zoomed(art, width, radius, over, cx).when(over > 0., |el| el.child(
                     div()
                         .absolute()
                         .inset_0()
                         .rounded(radius)
-                        .invisible()
-                        .group_hover(group.clone(), |s| s.visible())
+                        .opacity(over)
                         .bg(hsla(0., 0., 0., 0.28))
                         .child(
                             div()
@@ -184,7 +219,7 @@ impl Workspace {
                                     this.play_uri(uri.clone(), cx);
                                 })),
                         ),
-                ),
+                )),
             )
             .child(
                 div()
@@ -246,7 +281,8 @@ impl Workspace {
             .h(px(54.))
             .px(px(6.))
             .rounded(px(8.))
-            .hover(move |s| s.bg(t.hover))
+            .bg(t.hover.opacity(self.hover(&id)))
+            .on_hover(self.on_hover(&id, cx))
             .when(!track.playable, |el| el.opacity(0.4))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if ev.click_count() == 2 {

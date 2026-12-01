@@ -8,7 +8,7 @@
 
 use crate::dsp::{Analyzer, Eq, Equalizer, FFT, Spectrum};
 use anyhow::{Result, anyhow, bail};
-use objc2::{class, msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
+use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
 use std::{
     ffi::c_void,
@@ -296,7 +296,7 @@ impl Audio {
                 TapState::Off
             } else if blocked {
                 TapState::NeedsPermission
-            } else if let Some(t) = &tap {
+            } else if tap.is_some() {
                 // Frames stopping means the device went to sleep or vanished.
                 let frames = self.shared.frames.load(Relaxed);
                 if frames != last_frames.0 {
@@ -318,7 +318,6 @@ impl Audio {
                     blocked = true;
                     TapState::NeedsPermission
                 } else {
-                    let _ = t;
                     TapState::Running
                 }
             } else {
@@ -450,7 +449,6 @@ impl Tap {
             check(AudioDeviceCreateIOProcID(t.aggregate, io_proc, t.processor as *mut c_void, &mut t.io), "Couldn't start the equalizer")?;
             check(AudioDeviceStart(t.aggregate, t.io), "Couldn't start the equalizer")?;
         }
-        let _ = class!(NSObject);
         Ok(Some(t))
     }
 }
@@ -556,6 +554,21 @@ mod tests {
             assert!(!o.uid.is_empty() && device(&Some(o.uid)).is_ok());
         }
         assert!(device(&Some("no-such-device".into())).is_ok() == default_output().is_ok());
+    }
+
+    /// Taps a real process: `TAP_PID=… cargo test real_tap -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_tap() {
+        let pid: u32 = std::env::var("TAP_PID").unwrap().parse().unwrap();
+        let audio = Audio::new();
+        audio.set(Want { tap: true, pid: Some(pid), playing: true, output: None, match_rate: false, eq: Eq { on: true, ..Eq::default() } });
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(500));
+            println!("{:?} frames={} heard={}", audio.state(), audio.shared.frames.load(Relaxed), audio.shared.heard.load(Relaxed));
+        }
+        audio.shutdown();
+        assert!(audio.done.load(Relaxed));
     }
 
     #[test]

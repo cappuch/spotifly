@@ -1,0 +1,37 @@
+[package]
+name = "gpui-spot"
+version = "0.1.0"
+edition = "2024"
+description = "A native Spotify client built with GPUI, with an Apple Music-like interface"
+
+[dependencies]
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", features = ["json"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+smallvec = "1"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+url = "2"
+dirs = "6"
+futures = "0.3"
+rust-embed = "8"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+rustfft = "6.4.1"
+
+# Keep UI dependencies fast even in debug builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+
+# GPUI 0.2.2 plus a Metal backdrop-blur primitive; see vendor/gpui/LOCAL_CHANGES.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

@@ -1,12 +1,11 @@
-//! Routes the player's sound through the equalizer.
+//! Listens to the player for the visualizers.
 //!
 //! Spotify's player exposes no audio, so this uses a Core Audio process tap
-//! (macOS 14.2+): macOS hands us that one process's output and silences the
-//! original; we equalize it and play it on the same device. Nothing is stored.
-//! When neither EQ nor visualizers are wanted, the tap isn't created and the
-//! player's output goes to the hardware untouched.
+//! (macOS 14.2+) on that one process. It is listen-only: the player's own output
+//! is never muted or replaced, and nothing is played or stored, so recordings
+//! hear the music once. With visualizers off, the tap isn't created.
 
-use crate::dsp::{Analyzer, Eq, Equalizer, FFT, Spectrum};
+use crate::dsp::{Analyzer, FFT, Spectrum};
 use anyhow::{Result, anyhow, bail};
 use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
@@ -169,14 +168,12 @@ pub struct Want {
     pub playing: bool,
     pub output: Option<String>,
     pub match_rate: bool,
-    pub eq: Eq,
 }
 
 const RING: usize = 16_384;
 
 /// Shared with the real-time thread, which must never block on it.
 struct Shared {
-    eq: Mutex<Eq>,
     ring: Box<[AtomicU32]>,
     head: AtomicUsize,
     frames: AtomicU64,
@@ -197,14 +194,13 @@ pub struct Audio {
 impl Audio {
     pub fn new() -> Arc<Audio> {
         let shared = Arc::new(Shared {
-            eq: Mutex::new(Eq::default()),
             ring: (0..RING).map(|_| AtomicU32::new(0)).collect(),
             head: AtomicUsize::new(0),
             frames: AtomicU64::new(0),
             heard: AtomicBool::new(false),
             rate: AtomicU32::new(48_000),
         });
-        let want = Want { tap: false, pid: None, playing: false, output: None, match_rate: false, eq: Eq::default() };
+        let want = Want { tap: false, pid: None, playing: false, output: None, match_rate: false };
         let audio = Arc::new(Audio {
             shared, want: Mutex::new(want), state: Mutex::new(TapState::Off),
             retry: AtomicBool::new(false), quit: AtomicBool::new(false), done: AtomicBool::new(false),
@@ -215,9 +211,6 @@ impl Audio {
     }
 
     pub fn set(&self, want: Want) {
-        if let Ok(mut eq) = self.shared.eq.lock() {
-            *eq = want.eq;
-        }
         *self.want.lock().unwrap() = want;
     }
 
@@ -312,8 +305,7 @@ impl Audio {
                     last_frames.1 = Instant::now();
                     TapState::Waiting
                 } else if want.playing && !heard && silent > Duration::from_millis(3500) {
-                    // macOS delivers silence when access is refused. Never leave
-                    // the music muted: take the tap down and say so.
+                    // macOS delivers silence when access is refused.
                     tap = None;
                     blocked = true;
                     TapState::NeedsPermission
@@ -361,7 +353,6 @@ impl Audio {
 /// Lives on the real-time thread once the device starts.
 struct Processor {
     shared: Arc<Shared>,
-    eq: Equalizer,
     scratch: Vec<f32>,
 }
 
@@ -389,11 +380,11 @@ impl Tap {
             return Ok(None);
         }
         let Some(cls) = AnyClass::get(c"CATapDescription") else {
-            bail!("Equalizing needs macOS 14.2 or later");
+            bail!("Visualizers need macOS 14.2 or later");
         };
         let create = unsafe { dlsym(RTLD_DEFAULT, c"AudioHardwareCreateProcessTap".as_ptr()) };
         if create.is_null() {
-            bail!("Equalizing needs macOS 14.2 or later");
+            bail!("Visualizers need macOS 14.2 or later");
         }
         let create: unsafe extern "C" fn(*const AnyObject, *mut ObjectId) -> Status = unsafe { std::mem::transmute(create) };
 
@@ -410,10 +401,10 @@ impl Tap {
                 Retained::from_raw(raw).ok_or_else(|| anyhow!("Couldn't describe the audio tap"))?
             };
             let _: () = msg_send![&*desc, setUUID: &*uuid];
-            let _: () = msg_send![&*desc, setName: &*NSString::from_str("gpui-spot equalizer")];
+            let _: () = msg_send![&*desc, setName: &*NSString::from_str("gpui-spot visualizers")];
             let _: () = msg_send![&*desc, setPrivate: true];
-            // CATapMutedWhenTapped: the original is audible again the moment we let go.
-            let _: () = msg_send![&*desc, setMuteBehavior: 2isize];
+            // CATapUnmuted: leave the player's own sound alone.
+            let _: () = msg_send![&*desc, setMuteBehavior: 0isize];
             check(create(&*desc, &mut t.tap), "macOS refused access to the player's audio")?;
 
             let s = |v: &str| -> Retained<AnyObject> { Retained::into_super(Retained::into_super(NSString::from_str(v))) };
@@ -438,16 +429,12 @@ impl Tap {
                 ("subdevices", list(dict(&[("uid", s(&uid)), ("channels-in", n(0))]))),
                 ("taps", list(dict(&[("uid", s(&uuid_text)), ("drift", n(1))]))),
             ]);
-            check(AudioHardwareCreateAggregateDevice(&*aggregate, &mut t.aggregate), "Couldn't create the equalizer device")?;
+            check(AudioHardwareCreateAggregateDevice(&*aggregate, &mut t.aggregate), "Couldn't create the listening device")?;
 
             shared.rate.store(rate as u32, Relaxed);
-            let mut eq = Equalizer::new(rate);
-            if let Ok(target) = shared.eq.lock() {
-                eq.set(*target);
-            }
-            t.processor = Box::into_raw(Box::new(Processor { shared, eq, scratch: vec![0.; 16_384] }));
-            check(AudioDeviceCreateIOProcID(t.aggregate, io_proc, t.processor as *mut c_void, &mut t.io), "Couldn't start the equalizer")?;
-            check(AudioDeviceStart(t.aggregate, t.io), "Couldn't start the equalizer")?;
+            t.processor = Box::into_raw(Box::new(Processor { shared, scratch: vec![0.; 16_384] }));
+            check(AudioDeviceCreateIOProcID(t.aggregate, io_proc, t.processor as *mut c_void, &mut t.io), "Couldn't start listening")?;
+            check(AudioDeviceStart(t.aggregate, t.io), "Couldn't start listening")?;
         }
         Ok(Some(t))
     }
@@ -490,6 +477,7 @@ unsafe extern "C" fn io_proc(
 ) -> Status {
     let p = unsafe { &mut *(client as *mut Processor) };
     let (ins, outs) = unsafe { (buffers(input), buffers(output)) };
+    // Contribute silence: we only listen.
     for o in outs {
         if !o.data.is_null() {
             unsafe { ptr::write_bytes(o.data as *mut u8, 0, o.bytes as usize) };
@@ -510,10 +498,6 @@ unsafe extern "C" fn io_proc(
     if any {
         p.shared.heard.store(true, Relaxed);
     }
-    if let Ok(eq) = p.shared.eq.try_lock() {
-        p.eq.set(*eq);
-    }
-    p.eq.process(buf);
 
     let mut head = p.shared.head.load(Relaxed);
     for f in buf.chunks_exact(2) {
@@ -523,23 +507,6 @@ unsafe extern "C" fn io_proc(
     p.shared.head.store(head, Relaxed);
     p.shared.frames.fetch_add(frames as u64, Relaxed);
 
-    // Outputs may be one interleaved buffer or one buffer per channel.
-    let mut channel = 0;
-    for o in outs {
-        let n = o.channels as usize;
-        if o.data.is_null() || n == 0 {
-            continue;
-        }
-        let dst = unsafe { std::slice::from_raw_parts_mut(o.data as *mut f32, o.bytes as usize / 4) };
-        for (d, s) in dst.chunks_exact_mut(n).zip(buf.chunks_exact(2)) {
-            for (k, d) in d.iter_mut().enumerate() {
-                if channel + k < 2 {
-                    *d = s[channel + k];
-                }
-            }
-        }
-        channel += n;
-    }
     0
 }
 
@@ -562,7 +529,7 @@ mod tests {
     fn real_tap() {
         let pid: u32 = std::env::var("TAP_PID").unwrap().parse().unwrap();
         let audio = Audio::new();
-        audio.set(Want { tap: true, pid: Some(pid), playing: true, output: None, match_rate: false, eq: Eq { on: true, ..Eq::default() } });
+        audio.set(Want { tap: true, pid: Some(pid), playing: true, output: None, match_rate: false });
         for _ in 0..12 {
             std::thread::sleep(Duration::from_millis(500));
             println!("{:?} frames={} heard={}", audio.state(), audio.shared.frames.load(Relaxed), audio.shared.heard.load(Relaxed));
@@ -572,35 +539,19 @@ mod tests {
     }
 
     #[test]
-    fn io_proc_fills_both_layouts() {
+    fn listens_without_playing() {
         let shared = Arc::new(Shared {
-            eq: Mutex::new(Eq::default()),
             ring: (0..RING).map(|_| AtomicU32::new(0)).collect(),
             head: AtomicUsize::new(0), frames: AtomicU64::new(0), heard: AtomicBool::new(false), rate: AtomicU32::new(48_000),
         });
-        let mut p = Processor { shared: shared.clone(), eq: Equalizer::new(48_000.), scratch: vec![0.; 1024] };
-        let mut src: Vec<f32> = (0..64).map(|i| if i % 2 == 0 { 0.25 } else { -0.5 }).collect();
+        let mut p = Processor { shared: shared.clone(), scratch: vec![0.; 1024] };
+        let mut src: Vec<f32> = (0..64).map(|i| if i % 2 == 0 { 0.5 } else { 0.25 }).collect();
         let input = BufferList { count: 1, first: Buffer { channels: 2, bytes: 256, data: src.as_mut_ptr() as *mut c_void } };
-        // Four interleaved channels: the extra two stay silent.
-        let mut dst = vec![9f32; 128];
-        let mut out = BufferList { count: 1, first: Buffer { channels: 4, bytes: 512, data: dst.as_mut_ptr() as *mut c_void } };
-        let client = &mut p as *mut Processor as *mut c_void;
-        unsafe { io_proc(0, ptr::null(), &input, ptr::null(), &mut out, ptr::null(), client) };
-        assert_eq!(&dst[..8], &[0.25, -0.5, 0., 0., 0.25, -0.5, 0., 0.]);
-        // One buffer per channel.
-        #[repr(C)]
-        struct Two { count: u32, b: [Buffer; 2] }
-        let (mut l, mut r) = (vec![9f32; 32], vec![9f32; 32]);
-        let mut out = Two { count: 2, b: [
-            Buffer { channels: 1, bytes: 128, data: l.as_mut_ptr() as *mut c_void },
-            Buffer { channels: 1, bytes: 128, data: r.as_mut_ptr() as *mut c_void },
-        ] };
-        unsafe { io_proc(0, ptr::null(), &input, ptr::null(), &mut out as *mut Two as *mut BufferList, ptr::null(), client) };
-        assert!(l.iter().all(|s| *s == 0.25) && r.iter().all(|s| *s == -0.5));
-        assert!(shared.heard.load(Relaxed) && shared.frames.load(Relaxed) == 64);
-        // No input: silence, not stale data.
-        let empty = BufferList { count: 0, first: Buffer { channels: 0, bytes: 0, data: ptr::null_mut() } };
-        unsafe { io_proc(0, ptr::null(), &empty, ptr::null(), &mut out as *mut Two as *mut BufferList, ptr::null(), client) };
-        assert!(l.iter().all(|s| *s == 0.));
+        let mut dst = vec![9f32; 64];
+        let mut out = BufferList { count: 1, first: Buffer { channels: 2, bytes: 256, data: dst.as_mut_ptr() as *mut c_void } };
+        unsafe { io_proc(0, ptr::null(), &input, ptr::null(), &mut out, ptr::null(), &mut p as *mut Processor as *mut c_void) };
+        assert!(dst.iter().all(|s| *s == 0.));
+        assert!(shared.heard.load(Relaxed) && shared.frames.load(Relaxed) == 32);
+        assert_eq!(f32::from_bits(shared.ring[0].load(Relaxed)), 0.375);
     }
 }

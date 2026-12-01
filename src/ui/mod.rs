@@ -172,7 +172,6 @@ pub enum Panel {
 pub enum Slider {
     Seek,
     Volume,
-    Eq(usize),
     Blur,
     Tint,
 }
@@ -306,7 +305,7 @@ impl Workspace {
             search, query: "".into(), results: Load::Ready(SearchResults::default()), search_seq: 0,
             scrolls: HashMap::new(), grid_scroll: UniformListScrollHandle::new(),
             artists_scroll: UniformListScrollHandle::new(),
-            settings: crate::settings::Settings::load(), settings_open: false, settings_tab: settings::Tab::Equalizer,
+            settings: crate::settings::Settings::load(), settings_open: false, settings_tab: settings::Tab::Quality,
             settings_swap: now, save_seq: 0, outputs: vec![], audio: crate::audio::Audio::new(),
             analyzer: crate::dsp::Analyzer::new(), spectrum: Default::default(), spectrum_at: now, started: now,
             anim: crate::anim::Anim::new(), page_at: now, panel_at: now, hovered: None, sidebar_open: true, sidebar_width: sidebar::WIDTH, panel_width: panel::WIDTH, full_visual: false,
@@ -370,10 +369,9 @@ impl Workspace {
                 self.settings_open = true;
                 self.outputs = crate::audio::outputs();
                 self.settings_tab = match id.as_ref() {
-                    "quality" => settings::Tab::Quality,
                     "visuals" => settings::Tab::Visuals,
                     "look" => settings::Tab::Look,
-                    _ => settings::Tab::Equalizer,
+                    _ => settings::Tab::Quality,
                 };
             }
             "queue" => self.panel = Some(Panel::Queue),
@@ -910,26 +908,12 @@ impl Workspace {
     fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some((key, kind, value)) = &mut self.drag else { return };
         if let Some(b) = self.slider_bounds.borrow().get(key) {
-            *value = match kind {
-                // The fader's travel is inset by half its knob.
-                Slider::Eq(_) => 1. - (at.y - b.top() - px(9.)) / (b.size.height - px(18.)).max(px(1.)),
-                _ => (at.x - b.left()) / b.size.width.max(px(1.)),
-            }
-            .clamp(0., 1.);
+            *value = ((at.x - b.left()) / b.size.width.max(px(1.))).clamp(0., 1.);
         }
         let (kind, v) = (*kind, *value);
         match kind {
             Slider::Seek => {}
             Slider::Volume => self.set_volume((v * 100.).round() as u8, cx),
-            Slider::Eq(band) => {
-                let db = (v * 2. - 1.) * crate::dsp::MAX_DB;
-                // Snap to zero, and to tenths.
-                let db = if db.abs() < 0.5 { 0. } else { (db * 10.).round() / 10. };
-                self.edit(cx, |s| {
-                    *settings::eq_slot(s, band) = db;
-                    s.eq.on = true;
-                });
-            }
             Slider::Blur => self.edit(cx, |s| s.blur = v * 1.5),
             Slider::Tint => self.edit(cx, |s| s.sidebar_tint = v),
         }

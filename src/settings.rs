@@ -1,4 +1,3 @@
-use crate::dsp::Eq;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -24,7 +23,6 @@ impl Visual {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub eq: Eq,
     /// Allow reading the player's audio for visualizers.
     pub live_visuals: bool,
     pub visual: Visual,
@@ -44,7 +42,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            eq: Eq::default(), live_visuals: false, visual: Visual::Aurora, bar_visual: true, visual_fps: 60,
+            live_visuals: false, visual: Visual::Aurora, bar_visual: true, visual_fps: 60,
             output: None, match_rate: false, cache_mb: 1024, high_res_art: true, animations: true, blur: 1.,
             lyric_blur: true, sidebar_tint: 0.8,
         }
@@ -59,7 +57,6 @@ impl Settings {
     pub fn load() -> Settings {
         let text = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let mut s: Settings = serde_json::from_str(&text).unwrap_or_default();
-        s.eq = s.eq.sane();
         s.blur = s.blur.clamp(0., 1.5);
         s.sidebar_tint = s.sidebar_tint.clamp(0., 1.);
         s.visual_fps = if matches!(s.visual_fps, 30 | 60 | 120) { s.visual_fps } else { 60 };
@@ -78,7 +75,7 @@ impl Settings {
     }
 
     pub fn wants_tap(&self) -> bool {
-        self.eq.on || self.live_visuals
+        self.live_visuals
     }
 }
 
@@ -87,8 +84,8 @@ mod tests {
     use super::*;
     #[test]
     fn partial_files_keep_defaults() {
-        let s: Settings = serde_json::from_str(r#"{"match_rate":true,"eq":{"on":true}}"#).unwrap();
-        assert!(s.match_rate && s.eq.on && s.animations && s.cache_mb == 1024);
+        let s: Settings = serde_json::from_str(r#"{"match_rate":true,"eq":{"on":true,"gains":[1]}}"#).unwrap();
+        assert!(s.match_rate && s.animations && s.cache_mb == 1024);
         assert_eq!(s, serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap());
     }
 }

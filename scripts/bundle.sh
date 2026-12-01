@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds target/gpui-spot.app. macOS only grants audio access (for the equalizer
-# and visualizers) to an app bundle that explains why it wants it.
+# Builds target/gpui-spot.app. macOS only grants audio access (for
+# visualizers) to an app bundle that explains why it wants it.
 set -eu
 cd "$(dirname -- "$0")/.."
 sh scripts/setup-gpui.sh
@@ -21,7 +21,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSAudioCaptureUsageDescription</key><string>Lets the equalizer and visualizers work on the music gpui-spot is playing. Nothing is recorded.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Lets visualizers react to the music gpui-spot is playing. Nothing is recorded.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Lets you pair with Spotify on your phone.</string>
 <key>NSBonjourServices</key><array><string>_spotify-connect._tcp</string></array>
 </dict></plist>

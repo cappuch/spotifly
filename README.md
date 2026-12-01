@@ -38,18 +38,17 @@ returns 10 results per type, and there is no top-tracks endpoint, so artist "Top
 Space play/pause · ⌘←/→ previous/next · ⌘↑/↓ volume · ⌘F search · ⌘[ ⌘] back/forward · ⌘L lyrics ·
 ⌘U up next · ⌘D love · ⇧⌘F full-screen player · ⌘R reload · Esc close
 
-## Equalizer, visualizers and quality
+## Visualizers and quality
 
-Settings (⌘,) has a ten-band equalizer, output device, 44.1 kHz matching, song cache, artwork and look.
+Settings (⌘,) has output device, 44.1 kHz matching, song cache, artwork, visualizers and look.
 Spotify chooses the streaming quality itself; its player has no setting for it.
 
-The equalizer and visualizers use a macOS 14.2+ process tap on the player, which needs the
-"System Audio Recording" permission, and macOS only offers that to an app bundle:
+Visualizers listen to the player through a macOS 14.2+ process tap, without touching its sound. That needs
+the "System Audio Recording" permission, which macOS only offers to an app bundle:
 
     ./scripts/bundle.sh && open target/gpui-spot.app
 
-With both off, the tap doesn't exist and sound goes straight to the hardware.
-Also: ⌘\\ sidebar · ⇧⌘V visualizer.
+Also: ⌘\ sidebar · ⇧⌘V visualizer.
 
 ## Tests
 

@@ -1,11 +1,10 @@
 //! The settings sheet.
 
 use super::{visual::*, widgets::*, *};
-use crate::{audio::{self, TapState}, dsp, settings::{Settings, Visual}};
+use crate::{audio::{self, TapState}, settings::{Settings, Visual}};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tab {
-    Equalizer,
     Quality,
     Visuals,
     Look,
@@ -58,7 +57,6 @@ impl Workspace {
             playing: engine.as_ref().is_some_and(|e| e.active()) && self.player.as_ref().is_some_and(|p| p.read(cx).state.playing),
             output: self.settings.output.clone(),
             match_rate: self.settings.match_rate,
-            eq: self.settings.eq,
         });
     }
 
@@ -70,13 +68,12 @@ impl Workspace {
         }
         let tab = self.settings_tab;
         let content = match tab {
-            Tab::Equalizer => self.eq_tab(cx),
             Tab::Quality => self.quality_tab(cx),
             Tab::Visuals => self.visuals_tab(cx),
             Tab::Look => self.look_tab(cx),
         };
         let swap = self.anim.since(self.settings_swap, 0., 0.3);
-        let tabs = [(Tab::Equalizer, "Equalizer", "eq"), (Tab::Quality, "Playback & Quality", "speaker"), (Tab::Visuals, "Visualizers", "wave"), (Tab::Look, "Appearance", "sparkle")];
+        let tabs = [(Tab::Quality, "Playback & Quality", "speaker"), (Tab::Visuals, "Visualizers", "wave"), (Tab::Look, "Appearance", "sparkle")];
         let blur = self.settings.blur;
         Some(
             deferred(
@@ -178,101 +175,6 @@ impl Workspace {
         )
     }
 
-    fn eq_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let eq = self.settings.eq;
-        let preset = dsp::PRESETS.iter().find(|p| p.1 == eq.gains).map(|p| p.0);
-        // Faders and curve glide between presets.
-        let mut shown = eq;
-        for i in 0..dsp::BANDS {
-            shown.gains[i] = self.anim.enter(format!("eqg-{i}"), eq.gains[i], eq.gains[i], 22.);
-        }
-        let lit = self.anim.to("eq-lit", eq.on as u8 as f32);
-        let faders = (0..dsp::BANDS).map(|i| self.fader(i, shown.gains[i], dsp::LABELS[i], lit, cx)).collect::<Vec<_>>();
-        let preamp = self.anim.enter("eqg-pre", eq.preamp, eq.preamp, 22.);
-        let pre = self.fader(dsp::BANDS, preamp, "Pre", lit, cx);
-        div()
-            .child(
-                div().flex().items_center().justify_between()
-                    .child(heading("Equalizer"))
-                    .child(self.toggle("eq-on", eq.on, cx, |s, on| s.eq.on = on)),
-            )
-            .children(self.tap_notice(cx))
-            .child(div().mt(px(14.)).h(px(84.)).rounded(px(12.)).bg(t.hover).overflow_hidden().child(eq_curve(shown, t.accent.opacity(0.35 + 0.65 * lit))))
-            .child(
-                div().mt(px(14.)).h(px(188.)).flex().gap(px(2.))
-                    .child(pre)
-                    .child(div().w(px(1.)).my(px(10.)).mx(px(5.)).bg(t.line))
-                    .children(faders),
-            )
-            .child(
-                div().mt(px(14.)).flex().flex_wrap().gap(px(6.)).children(dsp::PRESETS.iter().map(|(name, gains)| {
-                    let on = self.anim.to(format!("preset-{name}"), (preset == Some(name)) as u8 as f32);
-                    let gains = *gains;
-                    div().id(*name).px(px(11.)).py(px(5.)).rounded_full().cursor_pointer().text_size(px(12.))
-                        .bg(t.field).relative().overflow_hidden()
-                        .child(div().absolute().inset_0().rounded_full().bg(t.accent.opacity(on)))
-                        .child(div().relative().when(preset == Some(name), |el| el.text_color(white())).child(*name))
-                        .hover(|s| s.opacity(0.85))
-                        .on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |s| {
-                            s.eq.gains = gains;
-                            s.eq.on = true;
-                        })))
-                })),
-            )
-            .into_any_element()
-    }
-
-    fn fader(&self, band: usize, value: f32, label: &'static str, lit: f32, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let key = EQ_KEYS[band];
-        let held = self.drag.as_ref().is_some_and(|d| d.0 == key);
-        let grow = self.anim.to(key, held as u8 as f32);
-        let store = self.slider_bounds.clone();
-        let u = (value / dsp::MAX_DB * 0.5 + 0.5).clamp(0., 1.);
-        let size = 15. + grow * 4.;
-        let ink = mix_alpha(t.faint, t.accent, lit);
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.))
-            .child(div().text_size(px(10.)).text_color(t.dim).opacity(0.45 + 0.55 * grow).child(format!("{value:+.1}")))
-            .child(
-                div()
-                    .id(key)
-                    .relative()
-                    .flex_1()
-                    .w_full()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        if ev.click_count >= 2 {
-                            this.edit(cx, |s| *eq_slot(s, band) = 0.);
-                        } else {
-                            this.drag = Some((key, Slider::Eq(band), 0.));
-                            this.drag_to(ev.position, cx);
-                        }
-                    }))
-                    .child(canvas(move |b, _, _| { store.borrow_mut().insert(key, b); }, move |b, _, window, _| {
-                        let (x, top, h) = (f32::from(b.center().x), f32::from(b.top()) + 9., f32::from(b.size.height) - 18.);
-                        let y = top + h * (1. - u);
-                        let mid = top + h / 2.;
-                        let r = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: gpui::size(px(w), px(h)) };
-                        round_quad(window, r(x - 2., top, 4., h), px(2.), t.field);
-                        round_quad(window, r(x - 2., y.min(mid), 4., (y - mid).abs()), px(2.), ink);
-                        round_quad(window, r(x - 4., mid - 0.5, 8., 1.), px(0.), t.faint);
-                        round_quad(window, r(x - size / 2., y - size / 2. + 1., size, size), px(size / 2.), hsla(0., 0., 0., 0.28));
-                        round_quad(window, r(x - size / 2., y - size / 2., size, size), px(size / 2.), white());
-                    }).absolute().inset_0().size_full()),
-            )
-            .child(div().text_size(px(10.5)).text_color(t.dim).child(label))
-            .into_any_element()
-    }
-
     fn quality_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let s = self.settings.clone();
@@ -282,17 +184,11 @@ impl Workspace {
         if let Some(uid) = s.output.clone().filter(|u| !outputs.iter().any(|o| o.uid == *u)) {
             choices.push((Some(uid), "Disconnected device (using default)".into()));
         }
-        let processing = match (s.wants_tap(), self.audio.state()) {
-            (true, TapState::Running) if s.eq.on => "32-bit float equalizer",
-            (true, TapState::Running) => "Analyzed only, samples unchanged",
-            _ => "None: direct to hardware",
-        };
         div()
             .child(heading("Playback & Quality"))
             .child(row("Streaming quality", "Spotify picks this automatically, up to 24-bit/44.1 kHz lossless. Its player offers no manual setting.", &t, div().text_color(t.dim).child("Automatic")))
             .child(row("Match Spotify's sample rate", "Sets your output to 44.1 kHz so macOS doesn't resample. Restored when you quit.", &t, self.toggle("rate", s.match_rate, cx, |s, on| s.match_rate = on)))
             .child(row("Now", "", &t, div().text_color(t.dim).child(audio::describe(&s.output))))
-            .child(row("Processing", "", &t, div().text_color(t.dim).child(processing)))
             .child(row("Cover artwork", "High loads 640 px covers in large views.", &t,
                 self.segments("art", &[("Standard", false), ("High", true)], s.high_res_art, cx, |s, v| s.high_res_art = v)))
             .child(row("Song cache", "Changing this restarts the player, which pauses music.", &t,
@@ -372,16 +268,6 @@ impl Workspace {
             })))
             .into_any_element()
     }
-}
-
-pub const EQ_KEYS: [&str; dsp::BANDS + 1] = ["eq-0", "eq-1", "eq-2", "eq-3", "eq-4", "eq-5", "eq-6", "eq-7", "eq-8", "eq-9", "eq-pre"];
-
-pub fn eq_slot(s: &mut Settings, band: usize) -> &mut f32 {
-    if band < dsp::BANDS { &mut s.eq.gains[band] } else { &mut s.eq.preamp }
-}
-
-fn mix_alpha(a: Hsla, b: Hsla, t: f32) -> Hsla {
-    if t < 0.02 { a } else { b.opacity(0.3 + 0.7 * t) }
 }
 
 fn heading(text: &'static str) -> Div {

@@ -170,42 +170,6 @@ pub fn ribbon(s: Spectrum, color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-/// The equalizer's response curve.
-pub fn eq_curve(eq: crate::dsp::Eq, line: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |b, _, window, _| {
-            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            let mid = f32::from(b.top()) + h / 2.;
-            let flat = crate::dsp::Eq { preamp: 0., ..eq };
-            let at = |i: usize| {
-                let u = i as f32 / 90.;
-                let freq = 20. * 1000f32.powf(u);
-                let db = if eq.on { dsp::response(&flat, freq) } else { 0. };
-                point(px(f32::from(b.left()) + u * w), px(mid - (db / 16.).clamp(-1., 1.) * h / 2.))
-            };
-            let mut area = PathBuilder::fill();
-            area.move_to(point(b.left(), px(mid)));
-            let mut p = PathBuilder::stroke(px(2.));
-            p.move_to(at(0));
-            area.line_to(at(0));
-            for i in 1..=90 {
-                p.line_to(at(i));
-                area.line_to(at(i));
-            }
-            area.line_to(point(b.right(), px(mid)));
-            area.close();
-            if let Ok(a) = area.build() {
-                window.paint_path(a, line.opacity(0.16));
-            }
-            if let Ok(p) = p.build() {
-                window.paint_path(p, line);
-            }
-        },
-    )
-    .size_full()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{envelope, mix};

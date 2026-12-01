@@ -2,7 +2,7 @@
 name = "spotifly"
 version = "0.1.0"
 edition = "2024"
-description = "A native Spotify client built with GPUI, with an Apple Music-like interface"
+description = "A native Spotify client built with GPUI."
 
 [dependencies]
 gpui = "0.2.2"
@@ -41,7 +41,7 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 
-# GPUI 0.2.2 plus a Metal backdrop-blur primitive; see vendor/gpui/LOCAL_CHANGES.md.
+# GPUI 0.2.2 plus a cross-platform backdrop-blur primitive; see vendor/gpui/LOCAL_CHANGES.md.
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
 # 0.2.3 with one fix so it builds on Linux with current libc.

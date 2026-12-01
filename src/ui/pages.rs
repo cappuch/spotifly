@@ -8,8 +8,7 @@ const HEADER: f32 = 280.;
 
 impl Workspace {
     fn content_width(&self, window: &Window) -> f32 {
-        let panel = if self.panel.is_some() { panel::WIDTH } else { 0. };
-        f32::from(window.viewport_size().width) - 237. - panel
+        f32::from(window.viewport_size().width) - self.sidebar_width - self.panel_width
     }
 
     /// (columns, card width) for a full-width grid.
@@ -30,11 +29,13 @@ impl Workspace {
             Route::Artists => self.render_artists(window, cx),
             Route::Songs | Route::Album(_) | Route::Playlist(_) | Route::Artist(_) => self.render_detail(route.clone(), window, cx),
         };
+        let page_in = self.anim.since(self.page_at, 0., 0.24);
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .bg(t.bg)
@@ -43,7 +44,9 @@ impl Workspace {
                     .id("toolbar")
                     .flex_none()
                     .h(px(46.))
-                    .px(px(20.))
+                    // Keep the controls clear of the native traffic lights as the sidebar retracts.
+                    .pl(px((88. - self.sidebar_width).max(20.)))
+                    .pr(px(20.))
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -52,12 +55,17 @@ impl Workspace {
                             window.titlebar_double_click();
                         }
                     })
+                    .child(icon_button("toggle-sidebar", "sidebar", 16., if self.sidebar_open { t.text } else { t.dim }, &t)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_open = !this.sidebar_open;
+                            cx.notify();
+                        })))
                     .child(icon_button("back", "back", 16., if back { t.text } else { t.faint }, &t)
                         .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.step(false, cx) })))
                     .child(icon_button("fwd", "forward", 16., if fwd { t.text } else { t.faint }, &t)
                         .on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.step(true, cx) }))),
             )
-            .child(div().flex_1().min_h_0().child(page))
+            .child(div().flex_1().min_h_0().pt(px(8. * (1. - page_in))).opacity(0.66 + 0.34 * page_in).child(page))
             .child(self.render_player_bar(window, cx))
     }
 

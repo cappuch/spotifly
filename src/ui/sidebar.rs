@@ -1,17 +1,19 @@
 use super::{widgets::*, *};
 use gpui_component::{Sizable as _, input::Input};
 
+pub const WIDTH: f32 = 236.;
+
 impl Workspace {
     pub(super) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let route = self.route();
         div()
             .flex_none()
-            .w(px(236.))
+            .w(px(WIDTH))
             .h_full()
             .flex()
             .flex_col()
-            .bg(t.sidebar)
+            .bg(t.sidebar.opacity(self.settings.sidebar_tint))
             .border_r_1()
             .border_color(t.line)
             .child(div().h(px(52.)).flex_none())

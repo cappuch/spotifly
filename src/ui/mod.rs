@@ -233,13 +233,15 @@ pub struct Workspace {
     panel_at: Instant,
     hovered: Option<SharedString>,
     sidebar_open: bool,
+    sidebar_width: f32,
+    panel_width: f32,
     full_visual: bool,
-    /// Artwork now showing, what it replaced, and when.
-    art_now: Option<SharedString>,
-    art_was: Option<SharedString>,
+    /// Artwork layers for the now-playing panel.
+    art_now: Option<crate::art::Art>,
+    art_was: Option<crate::art::Art>,
     art_at: Instant,
     closing: Option<Popup>,
-    last_toast: SharedString,
+    last_toast: Option<SharedString>,
     panel: Option<Panel>,
     panel_last: Panel,
     full: bool,
@@ -305,8 +307,8 @@ impl Workspace {
             settings: crate::settings::Settings::load(), settings_open: false, settings_tab: settings::Tab::Equalizer,
             settings_swap: now, save_seq: 0, outputs: vec![], audio: crate::audio::Audio::new(),
             analyzer: crate::dsp::Analyzer::new(), spectrum: Default::default(), spectrum_at: now, started: now,
-            anim: crate::anim::Anim::new(), page_at: now, panel_at: now, hovered: None, sidebar_open: true, full_visual: false,
-            art_now: None, art_was: None, art_at: now, closing: None, last_toast: "".into(),
+            anim: crate::anim::Anim::new(), page_at: now, panel_at: now, hovered: None, sidebar_open: true, sidebar_width: sidebar::WIDTH, panel_width: panel::WIDTH, full_visual: false,
+            art_now: None, art_was: None, art_at: now, closing: None, last_toast: None,
             panel: Some(Panel::Lyrics), panel_last: Panel::Lyrics, full: false,
             lyrics_panel: ScrollHandle::new(), lyrics_full: ScrollHandle::new(), lyrics_track: None,
             lyrics_manual_until: now,
@@ -451,7 +453,9 @@ impl Workspace {
     }
 
     fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.toast = Some(text.into());
+        let text = text.into();
+        self.toast = Some(text.clone());
+        self.last_toast = Some(text);
         self.toast_seq += 1;
         let seq = self.toast_seq;
         cx.spawn(async move |this, cx| {
@@ -809,14 +813,23 @@ impl Workspace {
 
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.full = false;
-        if self.panel.is_some() && self.panel != Some(panel) {
+        if self.panel == Some(panel) {
+            self.close_panel(cx);
+            return;
+        }
+        if self.panel.is_some() {
             self.panel_at = Instant::now();
         }
-        self.panel = if self.panel == Some(panel) { None } else { Some(panel) };
+        self.panel = Some(panel);
         self.panel_last = panel;
         if let (Some(Panel::Queue), Some(p)) = (self.panel, &self.player) {
             p.update(cx, |p, cx| p.refresh_queue(cx));
         }
+        cx.notify();
+    }
+
+    fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel = None;
         cx.notify();
     }
 
@@ -903,6 +916,15 @@ impl Render for Workspace {
             return base.child(self.render_sign_in(cx)).into_any_element();
         }
 
+        // Keep each sidebar's contents at a stable width while its clipping bounds move.
+        self.sidebar_width = sidebar::WIDTH * self.anim.to("sidebar-width", f32::from(self.sidebar_open));
+        self.panel_width = panel::WIDTH * self.anim.to("panel-width", f32::from(self.panel.is_some()));
+        let full = self.anim.enter("fullscreen", 0., f32::from(self.full), 23.).clamp(0., 1.);
+        let toast_shown = self.anim.enter("toast", 0., f32::from(self.toast.is_some()), 25.);
+        if toast_shown == 0. && self.toast.is_none() {
+            self.last_toast = None;
+        }
+
         let drag_move = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
             this.drag_to(event.position, cx);
         });
@@ -918,9 +940,9 @@ impl Render for Workspace {
                 }
             });
         }).absolute().size_0();
-        let toast = self.toast.clone().map(|text| {
-            div().absolute().bottom(px(92.)).right(px(24.)).max_w(px(420.))
-                .rounded(px(10.)).bg(t.raised).px(px(14.)).py(px(8.)).child(text)
+        let toast = self.last_toast.clone().filter(|_| toast_shown > 0.).map(|text| {
+            div().absolute().bottom(px(82. + 10. * toast_shown)).right(px(24.)).max_w(px(420.))
+                .opacity(toast_shown).rounded(px(10.)).bg(t.raised).px(px(14.)).py(px(8.)).child(text)
         });
         let ui = base.capture_any_mouse_up(drag_end)
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
@@ -936,6 +958,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.full = false;
+                this.sidebar_open = true;
                 this.search.update(cx, |s, cx| s.focus(window, cx));
                 cx.notify();
             }))
@@ -969,12 +992,23 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .when(self.drag.is_some(), |el| el.child(drag_events))
-            .when(!self.full, |el| {
-                el.child(self.render_sidebar(cx))
-                    .child(self.render_main(window, cx))
-                    .child(self.render_panel(window, cx))
+            .when(full < 1., |el| {
+                el.when(self.sidebar_width > 0., |el| {
+                    el.child(div().relative().flex_none().w(px(self.sidebar_width)).h_full().overflow_hidden()
+                        .child(div().absolute().top_0().right_0().w(px(sidebar::WIDTH)).h_full()
+                            .child(self.render_sidebar(cx))))
+                })
+                .child(self.render_main(window, cx))
+                .when(self.panel_width > 0., |el| {
+                    el.child(div().relative().flex_none().w(px(self.panel_width)).h_full().overflow_hidden()
+                        .child(self.render_panel(window, cx)))
+                })
             })
-            .when(self.full, |el| el.child(self.render_full(window, cx)))
+            .when(full > 0., |el| {
+                el.child(div().absolute().inset_0().occlude().opacity(full)
+                    .top(px(18. * (1. - full)))
+                    .child(self.render_full(window, cx)))
+            })
             .when_some(self.render_settings(cx), |el, p| el.child(p))
             .when_some(self.render_setup(cx), |el, p| el.child(p))
             .when_some(self.render_popup(cx), |el, p| el.child(p))

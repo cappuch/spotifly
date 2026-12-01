@@ -107,6 +107,30 @@ impl Workspace {
                 (at, 220., items)
             }
         };
+        let menu = div()
+            .id("popup")
+            .occlude()
+            .w(px(width))
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .p(px(5.))
+            .rounded(px(11.))
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.line)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(items);
+        let menu = if self.anim.enabled.get() {
+            menu.with_animation(
+                "popup-enter",
+                Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                |menu, shown| menu.opacity(shown).mt(px(5. * (1. - shown))),
+            )
+            .into_any_element()
+        } else {
+            menu.into_any_element()
+        };
         Some(
             deferred(
                 div()
@@ -117,22 +141,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popup(cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_popup(cx)))
                     .child(
-                        anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                            div()
-                                .id("popup")
-                                .occlude()
-                                .w(px(width))
-                                .max_h(px(420.))
-                                .overflow_y_scroll()
-                                .p(px(5.))
-                                .rounded(px(11.))
-                                .bg(t.raised)
-                                .border_1()
-                                .border_color(t.line)
-                                .shadow_lg()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .children(items),
-                        ),
+                        anchored().position(at).snap_to_window_with_margin(px(8.)).child(menu),
                     ),
             )
             .with_priority(1)

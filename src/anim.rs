@@ -29,12 +29,14 @@ impl Anim {
     /// Critically damped: quick, smooth and never overshoots. The first read
     /// starts from `from`. Higher `speed` is snappier.
     pub fn enter(&self, key: impl Into<SharedString>, from: f32, target: f32, speed: f32) -> f32 {
+        let key = key.into();
         if !self.enabled.get() {
+            self.springs.borrow_mut().remove(&key);
             return target;
         }
         let now = Instant::now();
         let mut map = self.springs.borrow_mut();
-        let s = map.entry(key.into()).or_insert(Spring { value: from, velocity: 0., at: now, frame: 0 });
+        let s = map.entry(key).or_insert(Spring { value: from, velocity: 0., at: now, frame: 0 });
         // A stall shouldn't make things jump.
         let dt = (now - s.at).as_secs_f32().min(0.05);
         (s.value, s.velocity) = step(s.value, s.velocity, target, speed, dt);
@@ -98,6 +100,17 @@ mod tests {
             assert!((x - 1.).abs() < 0.001);
         }
     }
+    #[test]
+    fn reenabled_motion_starts_from_the_current_layout() {
+        let a = Anim::new();
+        assert_eq!(a.to("sidebar", 1.), 1.);
+        a.enabled.set(false);
+        assert_eq!(a.to("sidebar", 0.), 0.);
+        a.enabled.set(true);
+        assert_eq!(a.to("sidebar", 0.), 0.);
+        assert!(!a.finish());
+    }
+
     #[test]
     fn disabled_is_instant() {
         let a = Anim::new();

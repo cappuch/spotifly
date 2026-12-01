@@ -10,10 +10,11 @@ impl Workspace {
         let t = self.theme;
         let Some(player) = self.player.clone() else { return div().into_any_element() };
         let track = player.read(cx).state.track.clone();
-        let panel = self.panel;
+        let panel = self.panel.unwrap_or(self.panel_last);
         let backdrop = self.tint(track.as_ref().and_then(|t| t.art.as_ref()), cx);
+        let queue_selected = self.anim.to("panel-tab", f32::from(panel == Panel::Queue));
         let tab = |label: &'static str, which: Panel, cx: &mut Context<Self>| {
-            let on = panel == Some(which);
+            let on = panel == which;
             div()
                 .id(label)
                 .flex_1()
@@ -25,7 +26,6 @@ impl Workspace {
                 .cursor_pointer()
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
-                .when(on, |el| el.bg(t.selected))
                 .when(!on, |el| el.text_color(t.dim))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -34,13 +34,15 @@ impl Workspace {
                     }
                 }))
         };
+        let body_in = self.anim.since(self.panel_at, 0., 0.25);
         let body = match panel {
-            Some(Panel::Queue) => self.render_queue(cx),
+            Panel::Queue => self.render_queue(cx),
             _ => self.render_lyrics(false, window, cx),
         };
         div()
-            .relative()
-            .flex_none()
+            .absolute()
+            .top_0()
+            .left_0()
             .w(px(WIDTH))
             .h_full()
             .flex()
@@ -62,8 +64,7 @@ impl Workspace {
                         cx.notify();
                     })))
                     .child(icon_button("p-close", "close", 14., t.dim, &t).on_click(cx.listener(|this, _, _, cx| {
-                        this.panel = None;
-                        cx.notify();
+                        this.close_panel(cx);
                     }))),
             )
             .child(match &track {
@@ -84,7 +85,7 @@ impl Workspace {
                             div().flex_none().flex().justify_center().child(
                                 div().rounded(px(12.)).shadow(vec![BoxShadow {
                                     color: hsla(0., 0., 0., 0.35), offset: point(px(0.), px(10.)), blur_radius: px(28.), spread_radius: px(-4.),
-                                }]).child(self.cover(large.as_ref(), px(side), px(12.), cx)),
+                                }]).child(self.panel_cover(large.as_ref(), px(side), cx)),
                             ),
                         )
                         .child(
@@ -109,15 +110,47 @@ impl Workspace {
                                     .on_mouse_down(MouseButton::Left, self.open_track_menu(track.clone(), Source::Queue, usize::MAX, cx))),
                         )
                         .child(
-                            div().flex_none().mx(px(24.)).mb(px(8.)).p(px(2.)).flex().rounded(px(9.)).bg(t.field)
-                                .child(tab("Lyrics", Panel::Lyrics, cx))
-                                .child(tab("Up Next", Panel::Queue, cx)),
+                            div().flex_none().mx(px(24.)).mb(px(8.)).p(px(2.)).rounded(px(9.)).bg(t.field)
+                                .child(div().relative().flex()
+                                    .child(div().absolute().top_0().bottom_0()
+                                        .left(relative(0.5 * queue_selected)).w(relative(0.5))
+                                        .rounded(px(7.)).bg(t.selected))
+                                    .child(tab("Lyrics", Panel::Lyrics, cx))
+                                    .child(tab("Up Next", Panel::Queue, cx))),
                         )
-                        .child(div().flex_1().min_h_0().child(body))
+                        .child(div().flex_1().min_h_0().pt(px(7. * (1. - body_in))).opacity(body_in).child(body))
                         .into_any_element()
                 }
             })
             .into_any_element()
+    }
+
+    fn panel_cover(&mut self, url: Option<&SharedString>, side: Pixels, cx: &mut Context<Self>) -> Div {
+        let next = self.tint(url, cx);
+        let changed = match (&self.art_now, &next) {
+            (Some(current), Some(next)) => !Arc::ptr_eq(&current.image, &next.image),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.art_was = std::mem::replace(&mut self.art_now, next);
+            self.art_at = Instant::now();
+        }
+        let blend = self.anim.since(self.art_at, 0., 0.3);
+        if blend == 1. {
+            self.art_was = None;
+        }
+
+        let layer = |art: &crate::art::Art, opacity| {
+            div().absolute().inset_0().opacity(opacity)
+                .child(img(art.image.clone()).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover))
+        };
+        div().relative().size(side).rounded(px(12.)).overflow_hidden()
+            .child(self.cover(None, side, px(12.), cx))
+            .when_some(self.art_was.as_ref(), |el, art| {
+                el.child(layer(art, if self.art_now.is_some() { 1. } else { 1. - blend }))
+            })
+            .when_some(self.art_now.as_ref(), |el, art| el.child(layer(art, blend)))
     }
 
     fn render_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
